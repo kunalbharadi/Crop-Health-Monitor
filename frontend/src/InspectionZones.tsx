@@ -7,6 +7,9 @@ import {
   hectares,
   type Analysis,
   type Farm,
+  type FarmerReport,
+  type GeographicalPriorityLevel,
+  type GeographicalZoneItem,
   type InspectionRecord,
   type Lang,
   type ValidationSample,
@@ -14,7 +17,7 @@ import {
   type ZoneItem,
   type ZonesPayload,
 } from './api'
-import { ZONE_CLASS_NAMES, ZONE_SYMBOLS } from './i18n'
+import { METRIC_GLOSSARY, ZONE_CLASS_NAMES, ZONE_SYMBOLS } from './i18n'
 import { mountBasemap, type BasemapId } from './basemaps'
 import BasemapSwitch from './BasemapSwitch'
 
@@ -25,6 +28,13 @@ const ZONE_COLORS: Record<ZoneClass, string> = {
   stable: '#16835b',
   insufficient_data: '#96a39b',
   possible_water: '#2e78b8',
+}
+
+const GEO_PRIORITY_COLORS: Record<GeographicalPriorityLevel, string> = {
+  'HIGH PRIORITY': '#de4f2b',
+  'MEDIUM PRIORITY': '#e6862e',
+  'LOW PRIORITY': '#16835b',
+  'INSUFFICIENT DATA': '#96a39b',
 }
 
 const CONDITION_LABELS: Record<string, string> = {
@@ -46,21 +56,33 @@ const RECOVERY_LABELS: Record<string, string> = {
 }
 
 function ZoneMap({
+  farmBoundary,
   zones,
+  geoZones,
+  viewMode,
   selectedId,
+  selectedGeoName,
+  topGeoName,
   showWater,
   showPriorityZones,
   zoneOpacity,
   basemap,
   onSelect,
+  onSelectGeo,
 }: {
+  farmBoundary: Farm['boundary']
   zones: ZoneItem[]
+  geoZones: GeographicalZoneItem[]
+  viewMode: 'geographical' | 'patches'
   selectedId: string | null
+  selectedGeoName: string | null
+  topGeoName: string | null
   showWater: boolean
   showPriorityZones: boolean
   zoneOpacity: number
   basemap: BasemapId
   onSelect: (zone: ZoneItem) => void
+  onSelectGeo: (zone: GeographicalZoneItem) => void
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -70,8 +92,10 @@ function ZoneMap({
   const [tileError, setTileError] = useState(false)
   const basemapRef = useRef(basemap)
   const onSelectRef = useRef(onSelect)
+  const onSelectGeoRef = useRef(onSelectGeo)
   basemapRef.current = basemap
   onSelectRef.current = onSelect
+  onSelectGeoRef.current = onSelectGeo
 
   useEffect(() => {
     if (!hostRef.current) return
@@ -114,32 +138,84 @@ function ZoneMap({
     if (!m || !group) return
     group.clearLayers()
 
-    const visible = zones.filter(z => (z.is_overlay ? showWater : showPriorityZones))
     const bounds = L.latLngBounds([])
 
-    visible.forEach(z => {
-      const color = ZONE_COLORS[z.zone_class]
-      const isSelected = z.id === selectedId
-      const baseFill = z.is_overlay ? 0.42 : isSelected ? 0.92 : 0.72
-      const layer = L.geoJSON(z.geometry as GeoJSON.GeoJsonObject, {
+    if (farmBoundary?.coordinates?.length) {
+      const boundaryLayer = L.geoJSON(farmBoundary as unknown as GeoJSON.GeoJsonObject, {
         style: {
-          color: isSelected ? '#102b25' : z.is_overlay ? '#1f5a8f' : '#ffffff',
-          weight: isSelected ? 3 : z.is_overlay ? 2 : 1.2,
-          dashArray: z.is_overlay ? '5 4' : undefined,
-          fillColor: color,
-          fillOpacity: Number((baseFill * zoneOpacity).toFixed(2)),
+          color: '#102b25',
+          weight: 2.5,
+          fill: false,
+          interactive: false,
         },
       }).addTo(group)
+      bounds.extend(boundaryLayer.getBounds())
+    }
 
-      layer.on('click', () => onSelectRef.current(z))
-      bounds.extend(layer.getBounds())
-    })
+    if (viewMode === 'geographical' && geoZones.length && showPriorityZones) {
+      geoZones.forEach(gz => {
+        const color = GEO_PRIORITY_COLORS[gz.priority_level] || '#96a39b'
+        const isSelected = gz.zone_name === selectedGeoName
+        const isTop = gz.zone_name === topGeoName
+        const baseFill = isSelected ? 0.85 : isTop ? 0.72 : 0.56
+        const layer = L.geoJSON(gz.geometry as GeoJSON.GeoJsonObject, {
+          style: {
+            color: isSelected ? '#102b25' : isTop ? '#7c1d13' : '#ffffff',
+            weight: isSelected ? 3.5 : isTop ? 2.5 : 1.5,
+            fillColor: color,
+            fillOpacity: Number((baseFill * zoneOpacity).toFixed(2)),
+          },
+        }).addTo(group)
+
+        layer.bindTooltip(
+          `${gz.zone_name}${gz.priority_rank ? ` (#${gz.priority_rank})` : ''}`,
+          { permanent: true, direction: 'center', className: 'zone-label-tip' }
+        )
+        layer.on('click', () => onSelectGeoRef.current(gz))
+        bounds.extend(layer.getBounds())
+      })
+      if (showWater) {
+        zones
+          .filter(z => z.is_overlay)
+          .forEach(z => {
+            const layer = L.geoJSON(z.geometry as GeoJSON.GeoJsonObject, {
+              style: {
+                color: '#1f5a8f',
+                weight: 2,
+                dashArray: '5 4',
+                fillColor: ZONE_COLORS.possible_water,
+                fillOpacity: Number((0.42 * zoneOpacity).toFixed(2)),
+              },
+            }).addTo(group)
+            bounds.extend(layer.getBounds())
+          })
+      }
+    } else {
+      const visible = zones.filter(z => (z.is_overlay ? showWater : showPriorityZones))
+      visible.forEach(z => {
+        const color = ZONE_COLORS[z.zone_class]
+        const isSelected = z.id === selectedId
+        const baseFill = z.is_overlay ? 0.42 : isSelected ? 0.92 : 0.72
+        const layer = L.geoJSON(z.geometry as GeoJSON.GeoJsonObject, {
+          style: {
+            color: isSelected ? '#102b25' : z.is_overlay ? '#1f5a8f' : '#ffffff',
+            weight: isSelected ? 3 : z.is_overlay ? 2 : 1.2,
+            dashArray: z.is_overlay ? '5 4' : undefined,
+            fillColor: color,
+            fillOpacity: Number((baseFill * zoneOpacity).toFixed(2)),
+          },
+        }).addTo(group)
+
+        layer.on('click', () => onSelectRef.current(z))
+        bounds.extend(layer.getBounds())
+      })
+    }
 
     if (bounds.isValid() && !fittedRef.current) {
       m.fitBounds(bounds, { padding: [24, 24], maxZoom: 18, animate: false })
       fittedRef.current = true
     }
-  }, [zones, selectedId, showWater, showPriorityZones, zoneOpacity])
+  }, [farmBoundary, zones, geoZones, viewMode, selectedId, selectedGeoName, topGeoName, showWater, showPriorityZones, zoneOpacity])
 
   return (
     <div className="zone-map-wrap">
@@ -241,7 +317,10 @@ export default function InspectionZones({
   const zCopy = ZONE_UI_COPY[lang]
   const zNames = ZONE_CLASS_NAMES[lang]
   const [zonesData, setZonesData] = useState<ZonesPayload | null>(null)
+  const [farmerReport, setFarmerReport] = useState<FarmerReport | null>(null)
   const [selectedZone, setSelectedZone] = useState<ZoneItem | null>(null)
+  const [selectedGeoZone, setSelectedGeoZone] = useState<GeographicalZoneItem | null>(null)
+  const [mapViewMode, setMapViewMode] = useState<'geographical' | 'patches'>('geographical')
   const [showWater, setShowWater] = useState(true)
   const [showPriorityZones, setShowPriorityZones] = useState(true)
   const [zoneOpacity, setZoneOpacity] = useState(0.9)
@@ -359,20 +438,29 @@ export default function InspectionZones({
   useEffect(() => {
     if (!activeAnalysis || (activeAnalysis.state !== 'ready' && activeAnalysis.state !== 'partial')) {
       setZonesData(null)
+      setFarmerReport(null)
       setSelectedZone(null)
+      setSelectedGeoZone(null)
       onZonesChange?.(null)
       return
     }
     let cancelled = false
-    api<ZonesPayload>(`/analyses/${activeAnalysis.id}/zones`)
-      .then(payload => {
+    Promise.all([
+      api<ZonesPayload>(`/analyses/${activeAnalysis.id}/zones`),
+      api<FarmerReport>(`/analyses/${activeAnalysis.id}/farmer-report`).catch(() => null),
+    ])
+      .then(([payload, report]) => {
         if (cancelled) return
         setZonesData(payload)
+        setFarmerReport(report)
         onZonesChange?.(payload)
         setBaselineId(payload.baseline_analysis_id || '')
         const firstActionable =
           payload.zones.find(z => !z.is_overlay && z.zone_class !== 'stable') || payload.zones[0] || null
         setSelectedZone(firstActionable)
+        const geoList = payload.geographical_zone_analysis?.zones || []
+        setSelectedGeoZone(geoList[0] || null)
+        if (!geoList.length) setMapViewMode('patches')
       })
       .catch(e => {
         if (!cancelled) setError((e as Error).message)
@@ -391,11 +479,14 @@ export default function InspectionZones({
         baseline_analysis_id: nextBaselineId || baselineId || null,
         exclude_sources: excludeSources,
       })
+      const report = await api<FarmerReport>(`/analyses/${activeAnalysis.id}/farmer-report`).catch(() => null)
       setZonesData(payload)
+      setFarmerReport(report)
       onZonesChange?.(payload)
       setSelectedZone(
         payload.zones.find(z => !z.is_overlay && z.zone_class !== 'stable') || payload.zones[0] || null
       )
+      setSelectedGeoZone(payload.geographical_zone_analysis?.zones?.[0] || null)
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -446,6 +537,8 @@ export default function InspectionZones({
   const priorityZones = useMemo(() => (zonesData?.zones || []).filter(z => !z.is_overlay), [zonesData])
   const waterZones = useMemo(() => (zonesData?.zones || []).filter(z => z.is_overlay), [zonesData])
   const summary = zonesData?.comparison_summary
+  const geoAnalysis = zonesData?.geographical_zone_analysis || null
+  const geoZones = geoAnalysis?.zones || []
 
   return (
     <section className="panel zone-section" aria-labelledby="zones-heading">
@@ -494,12 +587,166 @@ export default function InspectionZones({
         </p>
       )}
 
+      {farmerReport && (
+        <div className="sat-provenance-banner" style={{ marginBottom: 16 }}>
+          <div className="visit-head">
+            <strong>
+              Farm Condition: {farmerReport.overall_condition.label} · {farmerReport.areas_needing_attention} area(s) needing attention
+            </strong>
+            <small>Confidence: {farmerReport.overall_condition.confidence}</small>
+          </div>
+          <p style={{ marginTop: 4 }}>{farmerReport.inspection_report.farm_condition_summary}</p>
+          <p style={{ marginTop: 4 }}>
+            <strong>Priority zone:</strong> {farmerReport.inspection_report.highest_priority_zone}
+            {' — '}
+            {farmerReport.inspection_report.reason_for_prioritization}
+          </p>
+          <p style={{ marginTop: 4 }}>
+            <strong>What to check first:</strong> {farmerReport.inspection_report.suggested_physical_checks}
+          </p>
+          <p className="hint" style={{ marginTop: 4 }}>
+            <strong>Recent &amp; historical view:</strong> {farmerReport.recent_changes} {farmerReport.historical_comparison}
+          </p>
+
+          <details className="val-limits-details" style={{ marginTop: 10 }}>
+            <summary>Inspection report &amp; plain-language guide</summary>
+            <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+              <div>
+                <strong>Recommended next actions</strong>
+                <ul>
+                  {farmerReport.recommended_next_actions.map((act, idx) => (
+                    <li key={idx}>{act}</li>
+                  ))}
+                </ul>
+              </div>
+              {!!farmerReport.inspection_report.supporting_measurements.length && (
+                <div>
+                  <strong>Supporting measurements</strong>
+                  <ul>
+                    {farmerReport.inspection_report.supporting_measurements.map((m, idx) => (
+                      <li key={idx}>{m}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!!farmerReport.inspection_report.data_limitations.length && (
+                <div>
+                  <strong>Data limitations</strong>
+                  <ul>
+                    {farmerReport.inspection_report.data_limitations.map((lim, idx) => (
+                      <li key={idx}>{lim}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div>
+                <strong>Next monitoring step:</strong> {farmerReport.inspection_report.next_monitoring_step}
+              </div>
+              <div>
+                <strong>What do technical terms mean?</strong>
+                <ul>
+                  {METRIC_GLOSSARY[lang].map(item => (
+                    <li key={item.term}>
+                      <strong>{item.term}:</strong> {item.explanation}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </details>
+
+          <details className="val-limits-details" style={{ marginTop: 8 }}>
+            <summary>Technical Details (NDVI, NDRE, anomalies, K-Means &amp; methodology)</summary>
+            <div style={{ display: 'grid', gap: 6, marginTop: 8, fontSize: 13 }}>
+              <div>
+                <strong>Algorithm:</strong> {farmerReport.technical_details.algorithm_version}
+                {' · '}
+                <strong>Scene:</strong> {farmerReport.technical_details.satellite_scene_id || '—'}
+                {' · '}
+                <strong>Latest date:</strong> {farmerReport.technical_details.latest_observation_date || '—'}
+                {farmerReport.technical_details.baseline_observation_date
+                  ? ` · Baseline: ${farmerReport.technical_details.baseline_observation_date}`
+                  : ''}
+              </div>
+              <div>
+                <strong>Clear coverage:</strong> {farmerReport.technical_details.coverage_pct}% (
+                {acres(farmerReport.technical_details.valid_area_m2)} ac valid /{' '}
+                {acres(farmerReport.technical_details.field_area_m2)} ac total)
+              </div>
+              {farmerReport.technical_details.ndvi_stats.median !== null && (
+                <div>
+                  <strong>Field NDVI:</strong> median{' '}
+                  {Number(farmerReport.technical_details.ndvi_stats.median).toFixed(3)} (min{' '}
+                  {Number(farmerReport.technical_details.ndvi_stats.min ?? 0).toFixed(3)} to max{' '}
+                  {Number(farmerReport.technical_details.ndvi_stats.max ?? 0).toFixed(3)})
+                </div>
+              )}
+              {!!farmerReport.technical_details.extra_layers.length && (
+                <div>
+                  <strong>Additional indices:</strong>{' '}
+                  {farmerReport.technical_details.extra_layers
+                    .map(
+                      l =>
+                        `${l.layer_key.toUpperCase()} (${l.resolution_m}m, median ${
+                          l.stats?.median != null ? Number(l.stats.median).toFixed(3) : '—'
+                        })`
+                    )
+                    .join(' · ')}
+                </div>
+              )}
+              <div>
+                <strong>Dynamic baseline:</strong>{' '}
+                {String(farmerReport.technical_details.dynamic_baseline.mode || 'deterministic_fallback')} ·{' '}
+                Crop: {String(farmerReport.technical_details.dynamic_baseline.crop || '—')} ·{' '}
+                Stage: {String(farmerReport.technical_details.dynamic_baseline.growth_stage || 'unknown')}
+              </div>
+              <div>
+                <strong>ML signals:</strong>{' '}
+                {JSON.stringify(farmerReport.technical_details.ml_summary.kmeans || {})} |{' '}
+                {JSON.stringify(farmerReport.technical_details.ml_summary.isolation_forest || {})} |{' '}
+                {String(farmerReport.technical_details.ml_summary.pca_note || '')}
+              </div>
+              <div className="hint">{farmerReport.technical_details.methodology}</div>
+            </div>
+          </details>
+        </div>
+      )}
+
       {zonesData && (
         <div className="zone-workspace">
           <div>
+            {geoAnalysis && (
+              <div className="sat-provenance-banner" style={{ marginBottom: 10 }}>
+                <strong>{geoAnalysis.headline}</strong>
+                {geoAnalysis.highest_priority_zone && (
+                  <p style={{ marginTop: 4 }}>
+                    {geoAnalysis.highest_priority_zone.recommended_inspection}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="zone-toolbar">
               <div className="sat-layer-controls">
                 <BasemapSwitch basemap={basemap} onChange={setBasemap} ariaLabel="Zones background map" />
+                {!!geoZones.length && (
+                  <div className="sat-overlay-controls" role="group" aria-label="Zone map view mode">
+                    <button
+                      type="button"
+                      className={mapViewMode === 'geographical' ? '' : 'secondary'}
+                      onClick={() => setMapViewMode('geographical')}
+                    >
+                      Geographical zones ({geoZones.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={mapViewMode === 'patches' ? '' : 'secondary'}
+                      onClick={() => setMapViewMode('patches')}
+                    >
+                      Decline patches ({priorityZones.length})
+                    </button>
+                  </div>
+                )}
 
                 <div className="sat-overlay-controls" role="group" aria-label="Inspection zone overlay controls">
                   <label className="sat-overlay-toggle">
@@ -526,11 +773,22 @@ export default function InspectionZones({
               </div>
 
               <div className="sat-legend" aria-label="Priority zone legend">
-                <span><i className="sym-swatch" style={{ background: ZONE_COLORS.check_first }} aria-hidden="true">{ZONE_SYMBOLS.check_first}</i> {zNames.check_first}</span>
-                <span><i className="sym-swatch" style={{ background: ZONE_COLORS.moderate_decline }} aria-hidden="true">{ZONE_SYMBOLS.moderate_decline}</i> {zNames.moderate_decline}</span>
-                <span><i className="sym-swatch" style={{ background: ZONE_COLORS.watch }} aria-hidden="true">{ZONE_SYMBOLS.watch}</i> {zNames.watch}</span>
-                <span><i className="sym-swatch" style={{ background: ZONE_COLORS.stable }} aria-hidden="true">{ZONE_SYMBOLS.stable}</i> {zNames.stable}</span>
-                <span><i className="sym-swatch" style={{ background: ZONE_COLORS.insufficient_data }} aria-hidden="true">{ZONE_SYMBOLS.insufficient_data}</i> {zNames.insufficient_data}</span>
+                {mapViewMode === 'geographical' && geoZones.length ? (
+                  <>
+                    <span><i className="sym-swatch" style={{ background: GEO_PRIORITY_COLORS['HIGH PRIORITY'] }} aria-hidden="true">!</i> High priority</span>
+                    <span><i className="sym-swatch" style={{ background: GEO_PRIORITY_COLORS['MEDIUM PRIORITY'] }} aria-hidden="true">~</i> Medium priority</span>
+                    <span><i className="sym-swatch" style={{ background: GEO_PRIORITY_COLORS['LOW PRIORITY'] }} aria-hidden="true">✓</i> Low priority</span>
+                    <span><i className="sym-swatch" style={{ background: GEO_PRIORITY_COLORS['INSUFFICIENT DATA'] }} aria-hidden="true">?</i> Insufficient data</span>
+                  </>
+                ) : (
+                  <>
+                    <span><i className="sym-swatch" style={{ background: ZONE_COLORS.check_first }} aria-hidden="true">{ZONE_SYMBOLS.check_first}</i> {zNames.check_first}</span>
+                    <span><i className="sym-swatch" style={{ background: ZONE_COLORS.moderate_decline }} aria-hidden="true">{ZONE_SYMBOLS.moderate_decline}</i> {zNames.moderate_decline}</span>
+                    <span><i className="sym-swatch" style={{ background: ZONE_COLORS.watch }} aria-hidden="true">{ZONE_SYMBOLS.watch}</i> {zNames.watch}</span>
+                    <span><i className="sym-swatch" style={{ background: ZONE_COLORS.stable }} aria-hidden="true">{ZONE_SYMBOLS.stable}</i> {zNames.stable}</span>
+                    <span><i className="sym-swatch" style={{ background: ZONE_COLORS.insufficient_data }} aria-hidden="true">{ZONE_SYMBOLS.insufficient_data}</i> {zNames.insufficient_data}</span>
+                  </>
+                )}
                 {!!waterZones.length && (
                   <span><i className="sym-swatch" style={{ background: ZONE_COLORS.possible_water }} aria-hidden="true">{ZONE_SYMBOLS.possible_water}</i> {zNames.possible_water}</span>
                 )}
@@ -548,13 +806,19 @@ export default function InspectionZones({
             </div>
 
             <ZoneMap
+              farmBoundary={farm.boundary}
               zones={zonesData.zones}
+              geoZones={geoZones}
+              viewMode={mapViewMode}
               selectedId={selectedZone?.id || null}
+              selectedGeoName={selectedGeoZone?.zone_name || null}
+              topGeoName={geoAnalysis?.highest_priority_zone?.zone_name || null}
               showWater={showWater}
               showPriorityZones={showPriorityZones}
               zoneOpacity={zoneOpacity}
               basemap={basemap}
               onSelect={setSelectedZone}
+              onSelectGeo={setSelectedGeoZone}
             />
 
             {summary && (
@@ -579,35 +843,106 @@ export default function InspectionZones({
             )}
 
             <div className="zone-patch-list" role="list" aria-label={zCopy.priorityPatchesLabel}>
-              {priorityZones.map(z => (
-                <button
-                  key={z.id}
-                  type="button"
-                  className={`zone-patch-btn ${selectedZone?.id === z.id ? 'selected' : ''}`}
-                  onClick={() => setSelectedZone(z)}
-                >
-                  <span className="zone-dot" style={{ background: ZONE_COLORS[z.zone_class] }} aria-hidden="true">
-                    {ZONE_SYMBOLS[z.zone_class]}
-                  </span>
-                  <div>
-                    <strong>
-                      {lang === 'en' ? z.label : zNames[z.zone_class]}
-                      {z.evidence.patch_number ? ` #${z.evidence.patch_number}` : ''}
-                    </strong>
-                    <small>
-                      {acres(z.area_m2)} ac ({hectares(z.area_m2)} ha)
-                      {z.evidence.delta_ndvi_mean != null
-                        ? ` · ΔNDVI ${z.evidence.delta_ndvi_mean >= 0 ? '+' : ''}${z.evidence.delta_ndvi_mean.toFixed(2)}`
-                        : ''}
-                    </small>
-                  </div>
-                </button>
-              ))}
+              {mapViewMode === 'geographical' && geoZones.length
+                ? geoZones.map(gz => (
+                    <button
+                      key={gz.zone_name}
+                      type="button"
+                      className={`zone-patch-btn ${selectedGeoZone?.zone_name === gz.zone_name ? 'selected' : ''}`}
+                      onClick={() => setSelectedGeoZone(gz)}
+                    >
+                      <span
+                        className="zone-dot"
+                        style={{ background: GEO_PRIORITY_COLORS[gz.priority_level] || '#96a39b' }}
+                        aria-hidden="true"
+                      >
+                        {gz.priority_rank ?? '?'}
+                      </span>
+                      <div>
+                        <strong>
+                          {gz.zone_name} ({gz.position}) · {gz.priority_level}
+                        </strong>
+                        <small>
+                          {acres(gz.area_m2)} ac ({hectares(gz.area_m2)} ha)
+                          {gz.priority_score != null ? ` · Score ${gz.priority_score}/100` : ''}
+                          {typeof gz.measurements.ndvi_mean === 'number'
+                            ? ` · NDVI ${gz.measurements.ndvi_mean.toFixed(2)}`
+                            : ''}
+                        </small>
+                      </div>
+                    </button>
+                  ))
+                : priorityZones.map(z => (
+                    <button
+                      key={z.id}
+                      type="button"
+                      className={`zone-patch-btn ${selectedZone?.id === z.id ? 'selected' : ''}`}
+                      onClick={() => setSelectedZone(z)}
+                    >
+                      <span className="zone-dot" style={{ background: ZONE_COLORS[z.zone_class] }} aria-hidden="true">
+                        {ZONE_SYMBOLS[z.zone_class]}
+                      </span>
+                      <div>
+                        <strong>
+                          {lang === 'en' ? z.label : zNames[z.zone_class]}
+                          {z.evidence.patch_number ? ` #${z.evidence.patch_number}` : ''}
+                        </strong>
+                        <small>
+                          {acres(z.area_m2)} ac ({hectares(z.area_m2)} ha)
+                          {z.evidence.delta_ndvi_mean != null
+                            ? ` · ΔNDVI ${z.evidence.delta_ndvi_mean >= 0 ? '+' : ''}${z.evidence.delta_ndvi_mean.toFixed(2)}`
+                            : ''}
+                        </small>
+                      </div>
+                    </button>
+                  ))}
             </div>
           </div>
 
           <aside className="zone-side">
-            {selectedZone && (
+            {mapViewMode === 'geographical' && selectedGeoZone ? (
+              <div className="zone-detail-card">
+                <div className="sat-spot-head">
+                  <strong>
+                    {selectedGeoZone.zone_name} · {selectedGeoZone.position}
+                    {selectedGeoZone.priority_rank ? ` (#${selectedGeoZone.priority_rank})` : ''}
+                  </strong>
+                  <span>{acres(selectedGeoZone.area_m2)} acres ({hectares(selectedGeoZone.area_m2)} ha)</span>
+                </div>
+                <p>
+                  <strong>{selectedGeoZone.priority_level}</strong>
+                  {selectedGeoZone.priority_score != null ? ` · Priority score ${selectedGeoZone.priority_score}/100` : ''}
+                  {' · '}Location: {selectedGeoZone.centroid.lat.toFixed(4)}, {selectedGeoZone.centroid.lon.toFixed(4)}
+                </p>
+                <p className="zone-next-step">
+                  <MapPin size={16} /> {selectedGeoZone.recommended_inspection}
+                </p>
+                <p className="zone-reason">{selectedGeoZone.why_flagged.join(' ')}</p>
+                <small style={{ display: 'block', marginTop: 6 }}>
+                  {typeof selectedGeoZone.measurements.ndvi_mean === 'number'
+                    ? `NDVI ${selectedGeoZone.measurements.ndvi_mean.toFixed(2)}`
+                    : 'NDVI unavailable'}
+                  {typeof selectedGeoZone.measurements.delta_ndvi_mean === 'number'
+                    ? ` · ΔNDVI ${selectedGeoZone.measurements.delta_ndvi_mean >= 0 ? '+' : ''}${selectedGeoZone.measurements.delta_ndvi_mean.toFixed(2)}`
+                    : ''}
+                  {typeof selectedGeoZone.measurements.ndre_mean === 'number'
+                    ? ` · NDRE ${selectedGeoZone.measurements.ndre_mean.toFixed(2)}`
+                    : ''}
+                  {typeof selectedGeoZone.measurements.anomaly_pixel_pct === 'number'
+                    ? ` · Anomalies ${selectedGeoZone.measurements.anomaly_pixel_pct.toFixed(1)}%`
+                    : ''}
+                </small>
+                <small style={{ display: 'block', marginTop: 4 }}>
+                  Observed: {selectedGeoZone.last_observation_date ? selectedGeoZone.last_observation_date.slice(0, 10) : '—'}
+                  {' · '}Coverage: {Math.round(selectedGeoZone.coverage_fraction * 100)}% ({selectedGeoZone.confidence})
+                </small>
+                {!!selectedGeoZone.limitations.length && (
+                  <small className="hint" style={{ display: 'block', marginTop: 4 }}>
+                    Note: {selectedGeoZone.limitations.join(' ')}
+                  </small>
+                )}
+              </div>
+            ) : selectedZone ? (
               <div className="zone-detail-card">
                 <div className="sat-spot-head">
                   <strong>
@@ -630,7 +965,7 @@ export default function InspectionZones({
                     : '—'}
                 </small>
               </div>
-            )}
+            ) : null}
 
             <form className="visit-form" onSubmit={e => void saveInspection(e)}>
               <h3><ClipboardList size={17} /> {zCopy.walkChecklistHeading}</h3>
@@ -670,6 +1005,131 @@ export default function InspectionZones({
               </button>
             </form>
           </aside>
+        </div>
+      )}
+
+      {farmerReport && (
+        <div className="sat-provenance-banner" style={{ marginBottom: 16 }}>
+          <div className="visit-head">
+            <strong>
+              Farm Condition: {farmerReport.overall_condition.label} · {farmerReport.areas_needing_attention} area(s) needing attention
+            </strong>
+            <small>Confidence: {farmerReport.overall_condition.confidence}</small>
+          </div>
+          <p style={{ marginTop: 4 }}>{farmerReport.inspection_report.farm_condition_summary}</p>
+          <p style={{ marginTop: 4 }}>
+            <strong>Priority zone:</strong> {farmerReport.inspection_report.highest_priority_zone}
+            {' — '}
+            {farmerReport.inspection_report.reason_for_prioritization}
+          </p>
+          <p style={{ marginTop: 4 }}>
+            <strong>What to check first:</strong> {farmerReport.inspection_report.suggested_physical_checks}
+          </p>
+          <p className="hint" style={{ marginTop: 4 }}>
+            <strong>Recent &amp; historical view:</strong> {farmerReport.recent_changes} {farmerReport.historical_comparison}
+          </p>
+
+          <details className="val-limits-details" style={{ marginTop: 10 }}>
+            <summary>Inspection report &amp; plain-language guide</summary>
+            <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+              <div>
+                <strong>Recommended next actions</strong>
+                <ul>
+                  {farmerReport.recommended_next_actions.map((act, idx) => (
+                    <li key={idx}>{act}</li>
+                  ))}
+                </ul>
+              </div>
+              {!!farmerReport.inspection_report.supporting_measurements.length && (
+                <div>
+                  <strong>Supporting measurements</strong>
+                  <ul>
+                    {farmerReport.inspection_report.supporting_measurements.map((m, idx) => (
+                      <li key={idx}>{m}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!!farmerReport.inspection_report.data_limitations.length && (
+                <div>
+                  <strong>Data limitations</strong>
+                  <ul>
+                    {farmerReport.inspection_report.data_limitations.map((lim, idx) => (
+                      <li key={idx}>{lim}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div>
+                <strong>Next monitoring step:</strong> {farmerReport.inspection_report.next_monitoring_step}
+              </div>
+              <div>
+                <strong>What do technical terms mean?</strong>
+                <ul>
+                  {METRIC_GLOSSARY[lang].map(item => (
+                    <li key={item.term}>
+                      <strong>{item.term}:</strong> {item.explanation}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </details>
+
+          <details className="val-limits-details" style={{ marginTop: 8 }}>
+            <summary>Technical Details (NDVI, NDRE, anomalies, K-Means &amp; methodology)</summary>
+            <div style={{ display: 'grid', gap: 6, marginTop: 8, fontSize: 13 }}>
+              <div>
+                <strong>Algorithm:</strong> {farmerReport.technical_details.algorithm_version}
+                {' · '}
+                <strong>Scene:</strong> {farmerReport.technical_details.satellite_scene_id || '—'}
+                {' · '}
+                <strong>Latest date:</strong> {farmerReport.technical_details.latest_observation_date || '—'}
+                {farmerReport.technical_details.baseline_observation_date
+                  ? ` · Baseline: ${farmerReport.technical_details.baseline_observation_date}`
+                  : ''}
+              </div>
+              <div>
+                <strong>Clear coverage:</strong> {farmerReport.technical_details.coverage_pct}% (
+                {acres(farmerReport.technical_details.valid_area_m2)} ac valid /{' '}
+                {acres(farmerReport.technical_details.field_area_m2)} ac total)
+              </div>
+              {farmerReport.technical_details.ndvi_stats.median !== null && (
+                <div>
+                  <strong>Field NDVI:</strong> median{' '}
+                  {Number(farmerReport.technical_details.ndvi_stats.median).toFixed(3)} (min{' '}
+                  {Number(farmerReport.technical_details.ndvi_stats.min ?? 0).toFixed(3)} to max{' '}
+                  {Number(farmerReport.technical_details.ndvi_stats.max ?? 0).toFixed(3)})
+                </div>
+              )}
+              {!!farmerReport.technical_details.extra_layers.length && (
+                <div>
+                  <strong>Additional indices:</strong>{' '}
+                  {farmerReport.technical_details.extra_layers
+                    .map(
+                      l =>
+                        `${l.layer_key.toUpperCase()} (${l.resolution_m}m, median ${
+                          l.stats?.median != null ? Number(l.stats.median).toFixed(3) : '—'
+                        })`
+                    )
+                    .join(' · ')}
+                </div>
+              )}
+              <div>
+                <strong>Dynamic baseline:</strong>{' '}
+                {String(farmerReport.technical_details.dynamic_baseline.mode || 'deterministic_fallback')} ·{' '}
+                Crop: {String(farmerReport.technical_details.dynamic_baseline.crop || '—')} ·{' '}
+                Stage: {String(farmerReport.technical_details.dynamic_baseline.growth_stage || 'unknown')}
+              </div>
+              <div>
+                <strong>ML signals:</strong>{' '}
+                {JSON.stringify(farmerReport.technical_details.ml_summary.kmeans || {})} |{' '}
+                {JSON.stringify(farmerReport.technical_details.ml_summary.isolation_forest || {})} |{' '}
+                {String(farmerReport.technical_details.ml_summary.pca_note || '')}
+              </div>
+              <div className="hint">{farmerReport.technical_details.methodology}</div>
+            </div>
+          </details>
         </div>
       )}
 

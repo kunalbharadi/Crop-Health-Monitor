@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     bhoonidhi_password: SecretStr | None = None
     dlr_eoc_username: str | None = None
     dlr_eoc_password: SecretStr | None = None
+    kindwise_api_key: SecretStr | None = None
+    kindwise_api_url: str = Field(default="https://crop.kindwise.com/api/v1/identification")
+    kindwise_timeout_s: float = Field(default=15.0, ge=1.0, le=60.0)
     ollama_base_url: str = Field(default="http://127.0.0.1:11434")
     nemotron_model: str = Field(default="nemotron-mini")
     qwen_model: str = Field(default="qwen2.5:7b")

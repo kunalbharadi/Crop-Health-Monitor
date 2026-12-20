@@ -105,6 +105,8 @@ class InspectionCreate(BaseModel):
         "worsening",
         "inconclusive",
     ] = "pending_recheck"
+    observation_source: Literal["farmer", "expert"] = "farmer"
+    expert_name: str | None = Field(default=None, max_length=120)
 
 
 class InspectionUpdate(BaseModel):

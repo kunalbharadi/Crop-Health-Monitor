@@ -182,6 +182,55 @@ def test_geospatial_fixture_masks_clouds_and_reconciles_area(tmp_path):
     assert result.ndvi_png.startswith(b"\x89PNG\r\n\x1a\n")
 
 
+def test_zero_offset_cog_does_not_saturate_ndvi_when_stac_advertises_boa_offset(tmp_path):
+    # Simulates real Earth Search COGs (e.g. S2C_43QDA_20261209_0_L2A) where DNs are already
+    # zero-offset (blue=438, green=659, red=679, nir=2125) even though STAC metadata reports offset=-0.1.
+    to_utm = Transformer.from_crs("EPSG:4326", "EPSG:32643", always_xy=True)
+    xs, ys = to_utm.transform([75.0, 75.0015], [19.0, 19.0015])
+    ox = float(np.floor(min(xs) / 20.0) * 20.0 - 20.0)
+    oy = float(np.ceil(max(ys) / 20.0) * 20.0 + 20.0)
+    t10 = from_origin(ox, oy, 10.0, 10.0)
+    for name, val in [("B02", 438), ("B03", 659), ("B04", 679), ("B08", 2125)]:
+        with rasterio.open(
+            tmp_path / f"{name}.tif", "w", driver="GTiff", height=24, width=24,
+            count=1, dtype="uint16", crs="EPSG:32643", transform=t10, nodata=0,
+        ) as dst:
+            dst.write(np.full((24, 24), val, dtype=np.uint16), 1)
+    with rasterio.open(
+        tmp_path / "SCL.tif", "w", driver="GTiff", height=12, width=12,
+        count=1, dtype="uint8", crs="EPSG:32643", transform=from_origin(ox, oy, 20.0, 20.0), nodata=0,
+    ) as dst:
+        dst.write(np.full((12, 12), 4, dtype=np.uint8), 1)
+
+    scene = SceneCandidate(
+        provider="earth-search",
+        product="sentinel-2-l2a",
+        scene_id="S2C_ZERO_OFFSET_COG",
+        acquired_at=datetime(2026, 12, 9, 5, 43, 52, tzinfo=timezone.utc),
+        native_resolution_m=10.0,
+        crs="EPSG:32643",
+        cloud_cover=0.0,
+        assets={
+            "blue": BandAsset("blue", str(tmp_path / "B02.tif"), scale=0.0001, offset=-0.1, nodata=0, gsd=10.0, crs="EPSG:32643"),
+            "green": BandAsset("green", str(tmp_path / "B03.tif"), scale=0.0001, offset=-0.1, nodata=0, gsd=10.0, crs="EPSG:32643"),
+            "red": BandAsset("red", str(tmp_path / "B04.tif"), scale=0.0001, offset=-0.1, nodata=0, gsd=10.0, crs="EPSG:32643"),
+            "nir": BandAsset("nir", str(tmp_path / "B08.tif"), scale=0.0001, offset=-0.1, nodata=0, gsd=10.0, crs="EPSG:32643"),
+            "scl": BandAsset("scl", str(tmp_path / "SCL.tif"), scale=1.0, offset=0.0, nodata=0, gsd=20.0, crs="EPSG:32643"),
+        },
+    )
+    closed_shape = {"type": "Polygon", "coordinates": [SHAPE["coordinates"][0] + [SHAPE["coordinates"][0][0]]]}
+    from pyproj import Geod
+    geod_area = abs(Geod(ellps="WGS84").polygon_area_perimeter(*zip(*closed_shape["coordinates"][0]))[0])
+
+    result = process_scene_for_farm(scene, closed_shape, geod_area)
+    assert result is not None
+    expected_ndvi = (2125 - 679) / (2125 + 679)
+    assert result.ndvi_median == pytest.approx(expected_ndvi, abs=1e-3)
+    ndwi_layer = next(layer for layer in result.extra_layers if layer.layer_key == "ndwi")
+    expected_ndwi = (659 - 2125) / (659 + 2125)
+    assert ndwi_layer.stats["median"] == pytest.approx(expected_ndwi, abs=1e-3)
+
+
 def test_earth_search_dedup_and_error_classification():
     payload = {
         "features": [
@@ -226,10 +275,12 @@ def test_earth_search_dedup_and_error_classification():
 def database(monkeypatch, tmp_path):
     name = "monitor_test_" + uuid4().hex
     with connect(autocommit=True) as admin:
+        admin.execute("SET statement_timeout = 0")
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         try:
             engine = create_engine("postgresql+psycopg://", creator=lambda: connect(name), poolclass=NullPool)
             with engine.connect() as conn:
+                conn.exec_driver_sql("SET statement_timeout = 0")
                 conn.exec_driver_sql("CREATE EXTENSION postgis")
                 conn.commit()
                 config = Config(str(ROOT / "backend/alembic.ini"))

@@ -122,6 +122,30 @@ def generate_alerts_for_analysis(conn, analysis_id: UUID) -> list[dict[str, Any]
         (analysis_id,),
     ).fetchall()
 
+    patch_ev_rows = conn.execute(
+        """
+        SELECT zone_class, evidence
+        FROM zones
+        WHERE analysis_id = %s AND is_overlay = false
+          AND zone_class IN ('check_first', 'moderate_decline', 'watch')
+        """,
+        (analysis_id,),
+    ).fetchall()
+    signals_by_class: dict[str, set[str]] = {}
+    for pev in patch_ev_rows:
+        sig = (pev.get("evidence") or {}).get("condition_signals") or {}
+        bucket = signals_by_class.setdefault(pev["zone_class"], set())
+        if sig.get("vegetation_stress"):
+            bucket.add("vegetation stress")
+        if sig.get("possible_water_stress"):
+            bucket.add("possible water stress")
+        if sig.get("possible_nutrient_stress"):
+            bucket.add("possible nutrient stress")
+        if sig.get("possible_disease_indicators"):
+            bucket.add("possible disease indicator (unconfirmed)")
+
+    dyn = comp.get("dynamic_baseline") or {}
+    geo_top = (comp.get("geographical_zone_analysis") or {}).get("highest_priority_zone")
     scene_ref = analysis.get("s2_scene_id") or f"analysis:{analysis_id}"
     obs_at = analysis.get("s2_observed_at")
     algo = analysis["algorithm_version"]
@@ -137,8 +161,16 @@ def generate_alerts_for_analysis(conn, analysis_id: UUID) -> list[dict[str, Any]
         dedup_key = f"{scene_ref}:{event_type}:{algo}"
         acres_val = area_m2 / 4046.8564224
         obs_str = obs_at.strftime("%Y-%m-%d") if obs_at else "latest pass"
+        sig_list = sorted(signals_by_class.get(event_type) or [])
+        sig_txt = f" Signals: {', '.join(sig_list)}." if sig_list else ""
+        top_txt = (
+            f" Priority area: {geo_top['zone_name']} ({geo_top['position']})."
+            if geo_top
+            else ""
+        )
+        basis_txt = f" Baseline mode: {dyn['mode']}." if dyn.get("mode") else ""
         msg = (
-            f"{patches} patch(es) covering {acres_val:.2f} acres flagged on {obs_str}. "
+            f"{patches} patch(es) covering {acres_val:.2f} acres flagged on {obs_str}.{top_txt}{sig_txt}{basis_txt} "
             "Check leaves, soil moisture and water supply before concluding a cause."
         )
 

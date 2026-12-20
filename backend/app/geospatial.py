@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 import struct
 from typing import Any
 import zlib
@@ -16,6 +17,8 @@ import shapely
 from shapely.geometry import shape
 
 from app.satellite import BandAsset, ProviderError, SceneCandidate
+
+logger = logging.getLogger("app.geospatial")
 
 ALGORITHM_VERSION = "s2-ndvi-v1"
 
@@ -86,6 +89,40 @@ class ProcessedScene:
     ndvi_grid: list[float | None]
     status_grid: list[int]
     extra_layers: list[IndexLayerOutput] = field(default_factory=list)
+
+
+def _detect_missing_boa_offset(
+    band_samples: list[
+        tuple[np.ndarray, float, float, float | int | None, tuple[float, ...], tuple[float, ...]]
+    ],
+) -> bool:
+    """Detect when STAC advertises a negative BOA offset (e.g. -0.1) on zero-offset COGs.
+
+    True ESA PB 04.00+ DNs include a +1000 bias (~0.1 reflectance) across optical bands.
+    If >= 2 bands have > 50% of valid non-nodata pixels falling below 0 after applying
+    the negative offset, the raster already stores zero-offset scaled reflectance.
+    """
+    neg_majority_bands = 0
+    for raw, scale, offset, nodata, ds_scales, ds_offsets in band_samples:
+        ds_scale = float(ds_scales[0]) if ds_scales else 1.0
+        ds_offset = float(ds_offsets[0]) if ds_offsets else 0.0
+        if ds_scale != 1.0 or ds_offset != 0.0:
+            applied_scale, applied_offset = ds_scale, ds_offset
+        else:
+            applied_scale, applied_offset = float(scale), float(offset)
+        if applied_offset >= 0.0:
+            continue
+
+        raw_f = raw.astype(np.float64)
+        valid = np.isfinite(raw_f)
+        if nodata is not None and np.isfinite(float(nodata)):
+            valid = valid & (raw_f != float(nodata))
+        vals = raw_f[valid]
+        if vals.size == 0:
+            continue
+        if float(np.mean((vals * applied_scale + applied_offset) < -1e-4)) > 0.50:
+            neg_majority_bands += 1
+    return neg_majority_bands >= 2
 
 
 def calibrate_reflectance(
@@ -546,17 +583,38 @@ def process_scene_for_farm(
             "Satellite imagery could not be processed.",
         ) from exc
 
+    drop_boa_offset = _detect_missing_boa_offset(
+        [
+            (red_raw, red_asset.scale, red_asset.offset, red_nodata, red_scales, red_offsets),
+            (green_raw, scene.assets["green"].scale, scene.assets["green"].offset, green_nodata, green_scales, green_offsets),
+            (blue_raw, scene.assets["blue"].scale, scene.assets["blue"].offset, blue_nodata, blue_scales, blue_offsets),
+            (nir_raw, scene.assets["nir"].scale, scene.assets["nir"].offset, nir_nodata, nir_scales, nir_offsets),
+        ]
+    )
+    if drop_boa_offset:
+        logger.info("Ignoring mismatched negative BOA STAC offset on zero-offset optical raster for %s", scene.scene_id)
+
+    def _eff_off(asset_offset: float, ds_offsets: tuple[float, ...]) -> tuple[float, tuple[float, ...]]:
+        if not drop_boa_offset:
+            return asset_offset, ds_offsets
+        return (0.0 if asset_offset < 0.0 else asset_offset), tuple(0.0 if o < 0.0 else o for o in ds_offsets)
+
+    red_eff_off, red_eff_ds_off = _eff_off(red_asset.offset, red_offsets)
+    green_eff_off, green_eff_ds_off = _eff_off(scene.assets["green"].offset, green_offsets)
+    blue_eff_off, blue_eff_ds_off = _eff_off(scene.assets["blue"].offset, blue_offsets)
+    nir_eff_off, nir_eff_ds_off = _eff_off(scene.assets["nir"].offset, nir_offsets)
+
     red, red_bad = calibrate_reflectance(
-        red_raw, red_asset.scale, red_asset.offset, red_nodata, red_scales, red_offsets
+        red_raw, red_asset.scale, red_eff_off, red_nodata, red_scales, red_eff_ds_off
     )
     green, green_bad = calibrate_reflectance(
-        green_raw, scene.assets["green"].scale, scene.assets["green"].offset, green_nodata, green_scales, green_offsets
+        green_raw, scene.assets["green"].scale, green_eff_off, green_nodata, green_scales, green_eff_ds_off
     )
     blue, blue_bad = calibrate_reflectance(
-        blue_raw, scene.assets["blue"].scale, scene.assets["blue"].offset, blue_nodata, blue_scales, blue_offsets
+        blue_raw, scene.assets["blue"].scale, blue_eff_off, blue_nodata, blue_scales, blue_eff_ds_off
     )
     nir, nir_bad = calibrate_reflectance(
-        nir_raw, scene.assets["nir"].scale, scene.assets["nir"].offset, nir_nodata, nir_scales, nir_offsets
+        nir_raw, scene.assets["nir"].scale, nir_eff_off, nir_nodata, nir_scales, nir_eff_ds_off
     )
 
     overlap = compute_pixel_overlap(farm_proj, dst_transform, dst_width, dst_height)
@@ -662,7 +720,7 @@ def process_scene_for_farm(
 
     if {"rededge1", "nir08", "swir16"}.issubset(scene.assets):
         extra_layers.extend(
-            _compute_20m_indices(scene, farm_wgs84)
+            _compute_20m_indices(scene, farm_wgs84, drop_boa_offset=drop_boa_offset)
         )
 
     return ProcessedScene(
@@ -690,7 +748,12 @@ def process_scene_for_farm(
     )
 
 
-def _compute_20m_indices(scene: SceneCandidate, farm_wgs84: shapely.Geometry) -> list[IndexLayerOutput]:
+def _compute_20m_indices(
+    scene: SceneCandidate,
+    farm_wgs84: shapely.Geometry,
+    *,
+    drop_boa_offset: bool = False,
+) -> list[IndexLayerOutput]:
     """Compute NDRE and NDMI on their true native 20 m grid without upsampling."""
     nir08_asset = scene.assets["nir08"]
     try:
@@ -730,14 +793,23 @@ def _compute_20m_indices(scene: SceneCandidate, farm_wgs84: shapely.Geometry) ->
     except Exception:
         return []
 
+    def _eff20(asset_offset: float, ds_offsets: tuple[float, ...]) -> tuple[float, tuple[float, ...]]:
+        if not drop_boa_offset:
+            return asset_offset, ds_offsets
+        return (0.0 if asset_offset < 0.0 else asset_offset), tuple(0.0 if o < 0.0 else o for o in ds_offsets)
+
+    nir08_off, nir08_ds_off = _eff20(nir08_asset.offset, nir08_offsets)
+    re1_off, re1_ds_off = _eff20(scene.assets["rededge1"].offset, re1_offsets)
+    swir_off, swir_ds_off = _eff20(scene.assets["swir16"].offset, swir_offsets)
+
     nir08, nir08_bad = calibrate_reflectance(
-        nir08_raw, nir08_asset.scale, nir08_asset.offset, nir08_nodata, nir08_scales, nir08_offsets
+        nir08_raw, nir08_asset.scale, nir08_off, nir08_nodata, nir08_scales, nir08_ds_off
     )
     re1, re1_bad = calibrate_reflectance(
-        re1_raw, scene.assets["rededge1"].scale, scene.assets["rededge1"].offset, re1_nodata, re1_scales, re1_offsets
+        re1_raw, scene.assets["rededge1"].scale, re1_off, re1_nodata, re1_scales, re1_ds_off
     )
     swir, swir_bad = calibrate_reflectance(
-        swir_raw, scene.assets["swir16"].scale, scene.assets["swir16"].offset, swir_nodata, swir_scales, swir_offsets
+        swir_raw, scene.assets["swir16"].scale, swir_off, swir_nodata, swir_scales, swir_ds_off
     )
 
     overlap20 = compute_pixel_overlap(farm_proj, t20, w20, h20)

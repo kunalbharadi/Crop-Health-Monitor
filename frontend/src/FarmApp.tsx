@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   Bell,
   Bot,
+  Camera,
+  ClipboardCheck,
   Home,
   Leaf,
   LogOut,
@@ -39,6 +41,8 @@ import AiEvaluation from './AiEvaluation'
 import WeatherMonitoring from './WeatherMonitoring'
 import HomeView from './HomeView'
 import ProfileView from './ProfileView'
+import DiseaseDetection from './DiseaseDetection'
+import RecommendationsView from './RecommendationsView'
 
 function AccountForm({ onUser }: { onUser: (u: User) => void }) {
   const [register, setRegister] = useState(false)
@@ -368,6 +372,8 @@ export default function FarmApp() {
   const tabRefs = useRef<Record<AppTab, HTMLButtonElement | null>>({
     home: null,
     'my-farm': null,
+    disease: null,
+    recommendations: null,
     alerts: null,
     'ask-ai': null,
     profile: null,
@@ -631,6 +637,8 @@ export default function FarmApp() {
   const tabIcon = (tab: AppTab) => {
     if (tab === 'home') return <Home size={17} aria-hidden="true" />
     if (tab === 'my-farm') return <MapIcon size={17} aria-hidden="true" />
+    if (tab === 'disease') return <Camera size={17} aria-hidden="true" />
+    if (tab === 'recommendations') return <ClipboardCheck size={17} aria-hidden="true" />
     if (tab === 'alerts') return <Bell size={17} aria-hidden="true" />
     if (tab === 'ask-ai') return <Bot size={17} aria-hidden="true" />
     return <UserIcon size={17} aria-hidden="true" />
@@ -814,6 +822,47 @@ export default function FarmApp() {
                       onZonesSync={setZonesData}
                       onVisitsChange={handleVisitsChange}
                     />
+                  ) : (
+                    renderEmptyOnboarding()
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'disease' && (
+                <div role="tabpanel" id="panel-disease" aria-labelledby="tab-disease">
+                  <DiseaseDetection
+                    lang={lang}
+                    farms={farms}
+                    activeFarm={activeFarm}
+                    activeAnalysis={activeAnalysis}
+                    zonesData={zonesData}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'recommendations' && (
+                <div role="tabpanel" id="panel-recommendations" aria-labelledby="tab-recommendations">
+                  {activeFarm ? (
+                    <>
+                      {farms.length > 1 && (
+                        <div className="tab-farm-bar">
+                          <label className="home-farm-picker">
+                            {copy.home.selectActiveFarm}
+                            <select
+                              value={activeFarm.id}
+                              onChange={e => void selectHomeFarm(e.target.value)}
+                            >
+                              {farms.map(f => (
+                                <option key={f.id} value={f.id}>
+                                  {f.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      )}
+                      <RecommendationsView farm={activeFarm} lang={lang} />
+                    </>
                   ) : (
                     renderEmptyOnboarding()
                   )}

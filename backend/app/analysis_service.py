@@ -604,10 +604,12 @@ def run_analysis(
             ),
         )
         from app.monitoring import generate_alerts_for_analysis
+        from app.recommendations import recompute_recommendation_outcomes
         from app.zones import build_zones_for_analysis
 
         build_zones_for_analysis(conn, analysis_id)
         generate_alerts_for_analysis(conn, analysis_id)
+        recompute_recommendation_outcomes(conn, job["farm_id"])
 
 
 def recover_interrupted_analyses() -> None:

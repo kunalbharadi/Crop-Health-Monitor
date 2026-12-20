@@ -19,7 +19,13 @@ from app.geospatial import (
     compute_ndvi,
     encode_rgba_png,
 )
-from app.ml_eval import run_isolation_forest, run_kmeans_zones, standardize_features
+from app.ml_config import MLConfig
+from app.ml_eval import (
+    run_adaptive_isolation_forest,
+    run_kmeans_zones,
+    run_pca_analysis,
+    select_optimal_kmeans,
+)
 from app.providers_extra import parse_wavelengths_from_descriptions, select_spectral_band_indices
 
 MAX_LAB_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -133,21 +139,45 @@ def analyze_local_hyperspectral_tiff(
             }
 
     # Prepare pixel x band matrix for pure-NumPy PCA, K-Means & Isolation Forest.
+    cfg = MLConfig.from_env()
     pix_features = cube[:, valid].T  # shape (N_valid, band_count)
-    x_std = standardize_features(pix_features)
-    n_pix = x_std.shape[0]
-    if n_pix >= 3:
-        _, svals, _ = np.linalg.svd(x_std, full_matrices=False)
-        var = svals ** 2
-        total_var = float(np.sum(var)) or 1.0
-        pca_ratio = [round(float(v / total_var), 4) for v in var[:3]]
-    else:
-        pca_ratio = [1.0]
+    n_pix = pix_features.shape[0]
+    band_labels = [
+        f"band_{b + 1}" if not (isinstance(wl, list) and b < len(wl)) else f"{round(float(wl[b]), 1)}nm"
+        for b in range(band_count)
+    ]
 
-    labels, _ = run_kmeans_zones(pix_features, k=min(4, n_pix))
-    cluster_counts = {f"cluster_{i + 1}": int(np.sum(labels == i)) for i in range(int(labels.max()) + 1)}
-    anomalies, _ = run_isolation_forest(pix_features, contamination=0.05)
-    anomaly_count = int(np.sum(anomalies))
+    pca_res = run_pca_analysis(
+        pix_features,
+        variance_threshold=cfg.pca_variance_threshold,
+        max_components=cfg.pca_max_components,
+        min_samples=cfg.pca_min_samples,
+        input_source="uploaded_geotiff_lab",
+    )
+    pca_ratio = pca_res["explained_variance_ratio"][: max(3, pca_res["n_components_selected"])]
+
+    km_res = select_optimal_kmeans(
+        pix_features,
+        feature_names=band_labels,
+        config=cfg,
+        input_source="uploaded_geotiff_lab",
+    )
+    if km_res["selected_k"] is None:
+        labels, _ = run_kmeans_zones(pix_features, k=min(2, n_pix), seed=cfg.kmeans_seed, max_iter=cfg.kmeans_max_iter)
+    else:
+        labels = km_res["labels"]
+    cluster_counts = {
+        f"cluster_{i + 1}": int(np.sum(labels == i))
+        for i in range(max(0, int(labels.max())) + 1)
+        if np.any(labels == i)
+    }
+
+    iso_res = run_adaptive_isolation_forest(
+        pix_features,
+        config=cfg,
+        input_source="uploaded_geotiff_lab",
+    )
+    anomaly_count = int(iso_res["anomaly_count"])
 
     # Downsampled spectral curve across valid pixels (at most 48 points).
     band_means = np.mean(pix_features, axis=0)
@@ -193,9 +223,24 @@ def analyze_local_hyperspectral_tiff(
         },
         "ndre_stats": ndre_stats,
         "pca_explained_variance_ratio": pca_ratio,
+        "pca_summary": pca_res,
         "kmeans_clusters": cluster_counts,
+        "kmeans_summary": {
+            "status": km_res["status"],
+            "selected_k": km_res["selected_k"],
+            "is_uniform": km_res["is_uniform"],
+            "silhouette_score": km_res["silhouette_score"],
+            "davies_bouldin_index": km_res["davies_bouldin_index"],
+            "candidate_evaluations": km_res["candidate_evaluations"],
+        },
         "anomaly_pixels": anomaly_count,
         "anomaly_percentage": round(100.0 * anomaly_count / max(n_pix, 1), 2),
+        "isolation_forest_summary": {
+            "threshold": iso_res["threshold"],
+            "estimated_contamination": iso_res["estimated_contamination"],
+            "score_stats": iso_res["score_stats"],
+            "config": iso_res["config"],
+        },
         "spectral_profile": profile,
         "ndvi_preview_data_url": f"data:image/png;base64,{ndvi_png_b64}",
     }

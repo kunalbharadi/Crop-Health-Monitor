@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 
 from app.accounts import User
 from app.analyses import _owned_analysis
+from app.dashboard_summary import build_farmer_dashboard_report
 from app.database import connect
 from app.farms import owned
 from app.models import InspectionCreate, InspectionUpdate, ZonesRequest
@@ -51,20 +52,64 @@ def _fetch_zones_payload(conn, analysis_row: dict[str, Any]) -> dict[str, Any]:
         }
         for r in rows
     ]
+    comp = analysis_row.get("comparison_summary") or {}
     return {
         "analysis_id": analysis_row["id"],
         "baseline_analysis_id": analysis_row.get("baseline_analysis_id"),
-        "comparison_summary": analysis_row.get("comparison_summary") or {},
+        "comparison_summary": comp,
+        "dynamic_baseline": comp.get("dynamic_baseline"),
+        "geographical_zone_analysis": comp.get("geographical_zone_analysis"),
         "zones": items,
     }
 
 
 @router.get("/api/analyses/{analysis_id}/zones")
 def get_analysis_zones(analysis_id: UUID, user: User):
-    """Return clipped priority zones, separate water overlay and area reconciliation."""
+    """Return clipped priority zones, geographical priority ranking, water overlay and reconciliation."""
     with connect(row_factory=dict_row) as conn:
         row = _owned_analysis(conn, analysis_id, user)
+        comp = row.get("comparison_summary") or {}
+        if row["state"] in {"ready", "partial"} and comp.get("geographical_zone_analysis") is None and row.get("inspection_data_path"):
+            build_zones_for_analysis(
+                conn,
+                analysis_id,
+                baseline_analysis_id=row.get("baseline_analysis_id"),
+            )
+            row = _owned_analysis(conn, analysis_id, user)
         return _fetch_zones_payload(conn, row)
+
+
+@router.get("/api/analyses/{analysis_id}/zone-analysis")
+def get_geographical_zone_analysis(analysis_id: UUID, user: User):
+    """Return ranked geographical farm zones, priority scores, and highest-priority area details."""
+    with connect(row_factory=dict_row) as conn:
+        row = _owned_analysis(conn, analysis_id, user)
+        comp = row.get("comparison_summary") or {}
+        if row["state"] in {"ready", "partial"} and comp.get("geographical_zone_analysis") is None and row.get("inspection_data_path"):
+            build_zones_for_analysis(
+                conn,
+                analysis_id,
+                baseline_analysis_id=row.get("baseline_analysis_id"),
+            )
+            row = _owned_analysis(conn, analysis_id, user)
+            comp = row.get("comparison_summary") or {}
+        return {
+            "analysis_id": row["id"],
+            "baseline_analysis_id": row.get("baseline_analysis_id"),
+            "dynamic_baseline": comp.get("dynamic_baseline"),
+            "geographical_zone_analysis": comp.get("geographical_zone_analysis"),
+        }
+
+
+@router.get("/api/analyses/{analysis_id}/farmer-report")
+def get_farmer_report(analysis_id: UUID, user: User):
+    """Return plain-language farm dashboard summary, 8-point inspection report, and secondary technical details."""
+    with connect(row_factory=dict_row) as conn:
+        _owned_analysis(conn, analysis_id, user)
+        try:
+            return build_farmer_dashboard_report(conn, analysis_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
 
 @router.post("/api/analyses/{analysis_id}/zones")
@@ -95,7 +140,8 @@ def list_inspections(farm_id: UUID, user: User):
         return conn.execute(
             """
             SELECT id, farm_id, analysis_id, zone_id, visited_at, patch_label,
-                   findings, condition_tag, follow_up, recovery_status, recovery_recorded_at, created_at
+                   findings, condition_tag, follow_up, recovery_status, recovery_recorded_at,
+                   observation_source, expert_name, created_at
             FROM inspections
             WHERE farm_id = %s
             ORDER BY visited_at DESC, created_at DESC
@@ -137,12 +183,13 @@ def create_inspection(farm_id: UUID, data: InspectionCreate, user: User):
             INSERT INTO inspections (
                 farm_id, analysis_id, zone_id, farmer_id, visited_at,
                 patch_label, findings, condition_tag, follow_up, recovery_status,
-                recovery_recorded_at
+                recovery_recorded_at, observation_source, expert_name
             )
             VALUES (%s, %s, %s, %s, COALESCE(%s, now()), %s, %s, %s, %s, %s,
-                    CASE WHEN %s <> 'pending_recheck' THEN now() ELSE NULL END)
+                    CASE WHEN %s <> 'pending_recheck' THEN now() ELSE NULL END, %s, %s)
             RETURNING id, farm_id, analysis_id, zone_id, visited_at, patch_label,
-                      findings, condition_tag, follow_up, recovery_status, recovery_recorded_at, created_at
+                      findings, condition_tag, follow_up, recovery_status, recovery_recorded_at,
+                      observation_source, expert_name, created_at
             """,
             (
                 farm_id,
@@ -156,6 +203,8 @@ def create_inspection(farm_id: UUID, data: InspectionCreate, user: User):
                 data.follow_up.strip() if data.follow_up else None,
                 data.recovery_status,
                 data.recovery_status,
+                data.observation_source,
+                data.expert_name.strip() if data.expert_name and data.expert_name.strip() else None,
             ),
         ).fetchone()
 

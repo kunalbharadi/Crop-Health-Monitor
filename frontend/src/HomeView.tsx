@@ -76,6 +76,10 @@ export default function HomeView({
   const summary = useMemo(() => {
     if (!activeFarm) return null
 
+    const geo = zonesData?.geographical_zone_analysis || null
+    const topGeo = geo?.highest_priority_zone || null
+    const geoAttentionCount = geo?.zones_needing_attention ?? 0
+
     const topPatch =
       zonesData?.zones.find(
         z => !z.is_overlay && (z.zone_class === 'check_first' || z.zone_class === 'moderate_decline' || z.zone_class === 'watch')
@@ -100,12 +104,26 @@ export default function HomeView({
     let badgeTone: 'high' | 'clear' | 'empty' | 'unclear' = 'empty'
     let title = h.noAnalysisYetTitle
     let step = h.noAnalysisYetStep
+    let whySummary = ''
+    let historicalNote = ''
 
     if (activeAnalysis && (activeAnalysis.state === 'no_data' || activeAnalysis.state === 'failed') && !latestUsable) {
       badgeText = h.priorityBadgeUnclear
       badgeTone = 'unclear'
       title = h.cloudyTitle
       step = activeAnalysis.advisory || h.cloudyStep
+    } else if (latestUsable && topGeo && geoAttentionCount > 0) {
+      badgeText =
+        topGeo.priority_level === 'HIGH PRIORITY'
+          ? `! ${geoAttentionCount} area(s) need attention`
+          : `~ ${geoAttentionCount} area(s) to check soon`
+      badgeTone = 'high'
+      title = `${activeFarm.name} · Start by inspecting ${topGeo.zone_name} (${topGeo.position})`
+      step = topGeo.recommended_inspection
+      whySummary = (topGeo.why_flagged || []).join(' ')
+      historicalNote = latestUsable.baseline_analysis_id
+        ? `Compared with previous observation (${(latestUsable.comparison_summary?.baseline_date as string | undefined)?.slice(0, 10) || 'baseline'}).`
+        : 'Single-date observation: historical change over time will unlock once a second clear date is analyzed.'
     } else if (latestUsable && topPatch) {
       const zName = ZONE_CLASS_NAMES[lang][topPatch.zone_class]
       const patchNum = topPatch.evidence?.patch_number ? ` #${topPatch.evidence.patch_number}` : ''
@@ -119,8 +137,14 @@ export default function HomeView({
     } else if (latestUsable) {
       badgeText = h.priorityBadgeClear
       badgeTone = 'clear'
-      title = `${activeFarm.name} · ${h.clearFieldTitle}`
-      step = h.clearFieldStep
+      title = topGeo
+        ? `${activeFarm.name} · All ${geo?.total_zones || 1} analyzed zones steady`
+        : `${activeFarm.name} · ${h.clearFieldTitle}`
+      step = topGeo ? topGeo.recommended_inspection : h.clearFieldStep
+      whySummary = topGeo ? (topGeo.why_flagged || []).join(' ') : ''
+      historicalNote = latestUsable.baseline_analysis_id
+        ? `Compared with previous observation (${(latestUsable.comparison_summary?.baseline_date as string | undefined)?.slice(0, 10) || 'baseline'}).`
+        : 'Single-date observation: historical comparison will appear once a second clear date is analyzed.'
     }
 
     const latestForecast = (weather?.daily || []).find(d => d.kind === 'forecast') || (weather?.daily || [])[0]
@@ -141,6 +165,8 @@ export default function HomeView({
 
     return {
       topPatch,
+      topGeo,
+      geoAttentionCount,
       latestUsable,
       obsDate,
       ageDays,
@@ -151,6 +177,8 @@ export default function HomeView({
       badgeTone,
       title,
       step,
+      whySummary,
+      historicalNote,
       weatherLine,
       spokenText: speechParts.join(' '),
     }
@@ -247,6 +275,12 @@ export default function HomeView({
           <p className="home-next-action">
             <strong>{h.actionWalkPrefix}</strong> {summary.step}
           </p>
+          {summary.whySummary && (
+            <p className="hint" style={{ marginTop: 4 }}>
+              <strong>Why this area:</strong> {summary.whySummary}
+              {summary.historicalNote ? ` (${summary.historicalNote})` : ''}
+            </p>
+          )}
 
           {summary.isStale && summary.obsDate && summary.ageDays !== null && (
             <div className="map-note home-stale-warning" role="status">

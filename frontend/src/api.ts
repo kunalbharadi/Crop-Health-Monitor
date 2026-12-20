@@ -120,6 +120,62 @@ export type ZoneItem = {
     next_step?: string
   }
 }
+export type GeographicalPriorityLevel = 'HIGH PRIORITY' | 'MEDIUM PRIORITY' | 'LOW PRIORITY' | 'INSUFFICIENT DATA'
+export type GeographicalZoneItem = {
+  zone_name: string
+  position: string
+  centroid: { lat: number; lon: number }
+  area_m2: number
+  geometry: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown }
+  priority_score: number | null
+  priority_level: GeographicalPriorityLevel
+  priority_rank: number | null
+  confidence: string
+  coverage_fraction: number
+  valid_pixels: number
+  total_pixels: number
+  last_observation_date: string | null
+  measurements: Record<string, unknown>
+  available_measurements: string[]
+  missing_measurements: string[]
+  score_components: Record<string, number>
+  condition_signals: Record<string, unknown>
+  why_flagged: string[]
+  recommended_inspection: string
+  limitations: string[]
+}
+export type GeographicalZoneAnalysis = {
+  grid_shape: { cols: number; rows: number }
+  farm_dimensions_m: { width_m: number; height_m: number }
+  pixel_size_m: number
+  crs_compatibility?: {
+    compatible: boolean
+    farm_crs: string
+    raster_native_crs: string | null
+    grid_bounds_crs: string
+    reason: string | null
+  }
+  total_zones: number
+  zones_needing_attention: number
+  highest_priority_zone: {
+    zone_name: string
+    position: string
+    centroid: { lat: number; lon: number }
+    priority_score: number | null
+    priority_level: GeographicalPriorityLevel
+    why_flagged: string[]
+    main_detected_changes?: string[]
+    supporting_measurements?: Record<string, unknown>
+    available_measurements?: string[]
+    recommended_inspection: string
+    last_observation_date: string | null
+    limitations: string[]
+    comparable_zones: string[]
+  } | null
+  headline: string
+  ml_context?: Record<string, unknown>
+  zones: GeographicalZoneItem[]
+}
 export type ZonesPayload = {
   analysis_id: string
   baseline_analysis_id: string | null
@@ -133,7 +189,66 @@ export type ZonesPayload = {
     water_overlay_m2?: number
     zone_totals_m2?: Record<string, number>
   }
+  dynamic_baseline?: Record<string, unknown> | null
+  geographical_zone_analysis?: GeographicalZoneAnalysis | null
   zones: ZoneItem[]
+}
+export type FarmerReport = {
+  analysis_id: string
+  farm_id: string
+  farm_name: string
+  crop: string | null
+  overall_condition: {
+    status: 'needs_attention' | 'watch_closely' | 'healthy_steady' | 'insufficient_data'
+    label: string
+    summary: string
+    confidence: string
+  }
+  areas_needing_attention: number
+  total_zones_analyzed: number
+  insufficient_zones: number
+  highest_priority_zone: GeographicalZoneAnalysis['highest_priority_zone']
+  zones_requiring_inspection: GeographicalZoneItem[]
+  recent_changes: string
+  historical_comparison: string
+  recommended_next_actions: string[]
+  inspection_report: {
+    farm_condition_summary: string
+    areas_requiring_attention_count: number
+    highest_priority_zone: string
+    reason_for_prioritization: string
+    suggested_physical_checks: string
+    supporting_measurements: string[]
+    data_limitations: string[]
+    next_monitoring_step: string
+  }
+  term_explanations: { term: string; plain_explanation: string }[]
+  technical_details: {
+    algorithm_version: string
+    satellite_scene_id: string | null
+    latest_observation_date: string | null
+    baseline_observation_date: string | null
+    coverage_pct: number
+    valid_area_m2: number
+    unknown_area_m2: number
+    field_area_m2: number
+    ndvi_stats: { min: number | null; max: number | null; mean: number | null; median: number | null }
+    extra_layers: { layer_key: string; label: string; resolution_m: number; stats: Record<string, number | null> }[]
+    dynamic_baseline: Record<string, unknown>
+    ml_summary: Record<string, unknown>
+    zone_table: {
+      zone_name: string
+      position: string
+      priority_rank: number | null
+      priority_level: GeographicalPriorityLevel
+      priority_score: number | null
+      confidence: string
+      coverage_pct: number
+      measurements: Record<string, unknown>
+      available_measurements: string[]
+    }[]
+    methodology: string
+  }
 }
 export type InspectionRecord = {
   id: string
@@ -371,6 +486,128 @@ export type HyperspectralLabResult = {
   anomaly_percentage: number
   spectral_profile: { band: number; wavelength_nm: number | null; mean_reflectance: number }[]
   ndvi_preview_data_url: string
+}
+
+export type DiseaseModelStatus = {
+  model_available: boolean
+  status: 'ready' | 'model_unavailable'
+  provider?: 'local_pytorch' | 'kindwise_cloud' | 'unavailable'
+  kindwise_configured?: boolean
+  supported_architectures: string[]
+  architecture_comparison?: Record<string, string>
+  dataset_investigation?: Record<string, string>
+  active_model: {
+    architecture: string
+    model_version: string | null
+    classes: string[]
+    validation_metrics: Record<string, unknown> | null
+    trained_on: string | null
+  } | null
+  missing_dependencies: string[]
+  missing_datasets: string[]
+  separation_policy: string
+  reason: string
+}
+
+export type DiseaseAssessment = {
+  id: string
+  farm_id: string | null
+  farm_name: string | null
+  analysis_id: string | null
+  zone_label: string | null
+  crop_type: string
+  plant_part: 'leaf' | 'stem' | 'fruit_pod' | 'whole_plant'
+  symptoms: string | null
+  image_filename: string
+  image_url: string
+  image_meta: {
+    format?: string
+    width?: number
+    height?: number
+    channels?: number
+    size_bytes?: number
+  }
+  quality_report: {
+    quality_ok?: boolean
+    mean_brightness?: number
+    contrast_std?: number
+    blur_laplacian_var?: number
+    foliage_green_pct?: number
+    yellow_brown_pct?: number
+    blocking_issues?: string[]
+    warnings?: string[]
+  }
+  prediction_result: {
+    status?: 'predicted' | 'inconclusive' | 'model_unavailable'
+    crop_identified?: string
+    plant_part?: string
+    possible_disease?: string
+    prediction_probabilities?: { label: string; probability: number }[]
+    confidence?: number | null
+    confidence_label?: string
+    uncertainty_info?: string
+    visual_indicators?: Record<string, number>
+    possible_causes?: string[]
+    suggested_next_steps?: string[]
+    expert_verification_required?: boolean
+    expert_verification_note?: string
+    traceability?: { farm_name?: string | null; zone_label?: string | null; separate_from_satellite?: boolean }
+    model_info?: { status?: string; architecture?: string | null; model_version?: string | null }
+  }
+  created_at: string | null
+}
+
+export type SevenQuestionSummary = {
+  what_was_detected: string
+  where_detected: string
+  inspect_first: string
+  why_attention_needed: string
+  possible_causes: string[]
+  physical_checks: string[]
+  what_to_do_next: string
+}
+
+export type RecommendationItem = {
+  id: string
+  farm_id: string
+  analysis_id: string | null
+  disease_assessment_id: string | null
+  related_zone: string | null
+  category: string
+  priority: 'high' | 'medium' | 'low' | 'info'
+  recommended_action: string
+  reason: string
+  supporting_evidence: string[]
+  expert_verification_necessary: boolean
+  disease_confirmed: boolean
+  status: 'open' | 'completed' | 'dismissed'
+  completed_at: string | null
+  farmer_feedback: string | null
+  visible_symptoms: string | null
+  follow_up_photo_assessment_id: string | null
+  expert_confirmed: boolean
+  expert_notes: string | null
+  expert_confirmed_at: string | null
+  outcome_status: 'improving' | 'no_significant_change' | 'further_deterioration' | 'unverified_outcome'
+  baseline_ndvi_at_issue: number | null
+  latest_followup_ndvi: number | null
+  outcome_checked_at: string | null
+  created_at: string | null
+}
+
+export type RecommendationsPayload = {
+  farm_id: string
+  farm_name: string
+  analysis_id: string | null
+  seven_question_summary: SevenQuestionSummary
+  recommendations: RecommendationItem[]
+  follow_up_summary: {
+    outcome_counts: Record<string, number>
+    farmer_observations_count: number
+    expert_verified_observations_count: number
+    disease_photos_count: number
+    separation_note: string
+  }
 }
 
 let csrf = ''

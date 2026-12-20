@@ -12,11 +12,13 @@ from app.accounts import check_origin, router as accounts_router
 from app.analyses import router as analyses_router
 from app.analysis_service import recover_interrupted_analyses
 from app.database import connect
+from app.disease_routes import router as disease_router
 from app.evaluations import router as evaluations_router
 from app.farms import router as farms_router
 from app.hyperspectral_routes import router as hyperspectral_router
 from app.inspections import router as inspections_router
 from app.monitoring import start_monitoring_loop
+from app.recommendation_routes import router as recommendation_router
 from app.validation_routes import router as validation_router
 from app.weather_routes import router as weather_router
 
@@ -43,6 +45,8 @@ app.include_router(evaluations_router)
 app.include_router(weather_router)
 app.include_router(validation_router)
 app.include_router(hyperspectral_router)
+app.include_router(disease_router)
+app.include_router(recommendation_router)
 
 
 @app.middleware("http")

@@ -18,14 +18,21 @@ from shapely.geometry import MultiPolygon, Polygon, mapping, shape
 from shapely.ops import unary_union
 
 from app.analysis_service import resolve_protected_file
+from app.farm_zones import (
+    build_geographical_zone_analysis,
+    classify_stress_signals,
+    compute_dynamic_baseline_context,
+)
 from app.geospatial import STATUS_VALID
+from app.zone_config import ZoneAnalysisConfig
 
-# Documented Z01 rule thresholds
-MIN_COVERAGE_FRACTION = 0.50
-LOW_CONFIDENCE_COVERAGE_FRACTION = 0.65
-MIN_COMPARISON_GAP_DAYS = 3
-MAX_OBSERVATION_AGE_DAYS = 45
-MAX_SOURCE_CONFLICT_DAYS = 14
+_DEFAULT_CFG = ZoneAnalysisConfig()
+# Documented Z01 rule thresholds (configurable via ZoneAnalysisConfig)
+MIN_COVERAGE_FRACTION = _DEFAULT_CFG.min_coverage_fraction
+LOW_CONFIDENCE_COVERAGE_FRACTION = _DEFAULT_CFG.low_confidence_coverage_fraction
+MIN_COMPARISON_GAP_DAYS = _DEFAULT_CFG.min_comparison_gap_days
+MAX_OBSERVATION_AGE_DAYS = _DEFAULT_CFG.max_observation_age_days
+MAX_SOURCE_CONFLICT_DAYS = _DEFAULT_CFG.max_source_conflict_days
 
 CODE_TO_CLASS = {
     1: "check_first",
@@ -349,6 +356,22 @@ def build_zones_for_analysis(
 
     latest_loaded = _load_grid_arrays(latest.get("inspection_data_path"))
     baseline_loaded = _load_grid_arrays(baseline.get("inspection_data_path")) if baseline else None
+    cfg = ZoneAnalysisConfig.from_env()
+    dynamic_ctx = compute_dynamic_baseline_context(conn, latest, cfg=cfg)
+
+    excluded = set(exclude_sources or set())
+    aligned_extra: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    if latest_loaded is not None and "sentinel-2" not in excluded:
+        l_meta, ndvi_l_tmp, _ = latest_loaded
+        h_tmp, w_tmp = ndvi_l_tmp.shape
+        b_tmp = l_meta["bounds_wgs84"]
+        for lkey in ("ndre", "evi", "ndmi", "savi", "ndwi", "radar_vh_vv", "radar_change"):
+            if lkey in extra_by_key:
+                loaded_l = _load_grid_arrays(extra_by_key[lkey].get("grid_path"))
+                if loaded_l is not None:
+                    aligned_extra[lkey] = _align_grid(
+                        loaded_l[1], loaded_l[2], loaded_l[0]["bounds_wgs84"], w_tmp, h_tmp, b_tmp
+                    )
 
     rule_ctx = evaluate_rule_context(
         latest_obs_at=latest.get("s2_observed_at"),
@@ -369,6 +392,33 @@ def build_zones_for_analysis(
     farm_poly = shape(latest["polygon_geojson"])
     field_area_m2 = float(latest["boundary_area_m2"])
     conn.execute("DELETE FROM zones WHERE analysis_id = %s", (analysis_id,))
+
+    # Compute geographical zone priority analysis whenever Sentinel-2 raster exists (even single-date).
+    geo_zone_analysis: dict[str, Any] | None = None
+    if latest_loaded is not None and "sentinel-2" not in excluded:
+        l_meta, ndvi_l, st_l = latest_loaded
+        h_g, w_g = ndvi_l.shape
+        b_g = l_meta["bounds_wgs84"]
+        ndvi_b_al, st_b_al = (None, None)
+        if baseline_loaded is not None:
+            ndvi_b_al, st_b_al = _align_grid(
+                baseline_loaded[1], baseline_loaded[2], baseline_loaded[0]["bounds_wgs84"], w_g, h_g, b_g
+            )
+        geo_zone_analysis = build_geographical_zone_analysis(
+            conn,
+            analysis=latest,
+            farm_poly=farm_poly,
+            ndvi_latest=ndvi_l,
+            status_latest=st_l,
+            bounds=b_g,
+            pixel_size_m=float(l_meta.get("pixel_size_m") or 10.0),
+            raster_crs=l_meta.get("crs"),
+            ndvi_base=ndvi_b_al,
+            status_base=st_b_al,
+            extra_arrays=aligned_extra,
+            dynamic_ctx=dynamic_ctx,
+            cfg=cfg,
+        )
 
     # If optical comparison cannot run (withheld or missing optical/grid), classify whole field as insufficient_data.
     if rule_ctx["withhold_all"] or latest_loaded is None or baseline_loaded is None:
@@ -401,6 +451,8 @@ def build_zones_for_analysis(
             "field_area_m2": round(field_area_m2, 2),
             "zone_totals_m2": {"insufficient_data": round(field_area_m2, 2)},
             "reconciled_total_m2": round(field_area_m2, 2),
+            "dynamic_baseline": dynamic_ctx,
+            "geographical_zone_analysis": geo_zone_analysis,
         }
         conn.execute(
             "UPDATE analyses SET baseline_analysis_id = %s, comparison_summary = %s WHERE id = %s",
@@ -417,27 +469,21 @@ def build_zones_for_analysis(
         ndvi_base_raw, status_base_raw, base_meta["bounds_wgs84"], w, h, bounds
     )
 
-    ndwi_arr = None
-    if "ndwi" in extra_by_key and "sentinel-2" not in (exclude_sources or set()):
-        ndwi_loaded = _load_grid_arrays(extra_by_key["ndwi"].get("grid_path"))
-        if ndwi_loaded is not None:
-            ndwi_arr, _ = _align_grid(
-                ndwi_loaded[1], ndwi_loaded[2], ndwi_loaded[0]["bounds_wgs84"], w, h, bounds
-            )
+    ndwi_arr = aligned_extra["ndwi"][0] if "ndwi" in aligned_extra else None
+    ndmi_arr = aligned_extra["ndmi"][0] if "ndmi" in aligned_extra else None
+    ndre_arr = aligned_extra["ndre"][0] if "ndre" in aligned_extra else None
 
     ndmi_delta = None
-    if "ndmi" in extra_by_key and baseline is not None and "sentinel-2" not in (exclude_sources or set()):
+    if ndmi_arr is not None and baseline is not None and "sentinel-2" not in excluded:
         base_ndmi_row = conn.execute(
             "SELECT grid_path FROM analysis_layers WHERE analysis_id = %s AND layer_key = 'ndmi'",
             (baseline["id"],),
         ).fetchone()
         if base_ndmi_row:
-            ndmi_l = _load_grid_arrays(extra_by_key["ndmi"].get("grid_path"))
             ndmi_b = _load_grid_arrays(base_ndmi_row.get("grid_path"))
-            if ndmi_l is not None and ndmi_b is not None:
-                l_al, _ = _align_grid(ndmi_l[1], ndmi_l[2], ndmi_l[0]["bounds_wgs84"], w, h, bounds)
+            if ndmi_b is not None:
                 b_al, _ = _align_grid(ndmi_b[1], ndmi_b[2], ndmi_b[0]["bounds_wgs84"], w, h, bounds)
-                ndmi_delta = l_al - b_al
+                ndmi_delta = ndmi_arr - b_al
 
     both_valid = (
         (status_latest == STATUS_VALID)
@@ -447,21 +493,25 @@ def build_zones_for_analysis(
     )
     delta = np.where(both_valid, ndvi_latest - ndvi_base, np.nan)
 
-    # Classify every pixel into 1..5 non-overlapping classes.
+    watch_thr = float(dynamic_ctx["watch_threshold"])
+    mod_thr = float(dynamic_ctx["moderate_decline_threshold"])
+    sev_thr = float(dynamic_ctx["severe_decline_threshold"])
+
+    # Classify every pixel into 1..5 non-overlapping classes using dynamic thresholds (with fallback).
     class_grid = np.full((h, w), 5, dtype=np.int32)  # default insufficient_data
     class_grid[both_valid] = 4  # stable
-    class_grid[both_valid & ((delta <= -0.05) | ((ndvi_latest < 0.30) & (delta <= -0.02)))] = 3  # watch
-    class_grid[both_valid & (delta <= -0.10)] = 2  # moderate_decline
+    class_grid[both_valid & ((delta <= watch_thr) | ((ndvi_latest < 0.30) & (delta <= -0.02)))] = 3  # watch
+    class_grid[both_valid & (delta <= mod_thr)] = 2  # moderate_decline
 
-    severe = delta <= -0.18
+    severe = delta <= sev_thr
     if ndmi_delta is not None:
-        severe = severe | ((delta <= -0.12) & np.isfinite(ndmi_delta) & (ndmi_delta <= -0.08))
-    severe = severe | ((delta <= -0.12) & (ndvi_latest < 0.25))
+        severe = severe | ((delta <= (mod_thr - 0.02)) & np.isfinite(ndmi_delta) & (ndmi_delta <= -0.08))
+    severe = severe | ((delta <= (mod_thr - 0.02)) & (ndvi_latest < 0.25))
 
     if rule_ctx["downgrade_high_priority"]:
         # Downgrade check_first / moderate_decline when certainty is reduced.
         class_grid[both_valid & severe] = 3
-        class_grid[both_valid & (delta <= -0.10)] = 3
+        class_grid[both_valid & (delta <= mod_thr)] = 3
     else:
         class_grid[both_valid & severe] = 1  # check_first
 
@@ -504,9 +554,24 @@ def build_zones_for_analysis(
             patch_delta = round(float(np.mean(delta[pm])), 4) if np.any(pm) else mean_delta_all
             patch_latest = round(float(np.mean(ndvi_latest[pm])), 4) if np.any(pm) else None
             patch_base = round(float(np.mean(ndvi_base[pm])), 4) if np.any(pm) else None
+            patch_ndmi = round(float(np.mean(ndmi_arr[pm])), 4) if (ndmi_arr is not None and np.any(pm & np.isfinite(ndmi_arr))) else None
+            patch_ndre = round(float(np.mean(ndre_arr[pm])), 4) if (ndre_arr is not None and np.any(pm & np.isfinite(ndre_arr))) else None
+            patch_signals = classify_stress_signals(
+                ndvi_mean=patch_latest,
+                delta_ndvi_mean=patch_delta,
+                ndmi_mean=patch_ndmi,
+                ndre_mean=patch_ndre,
+                anomaly_pct=None,
+                weather=dynamic_ctx.get("weather") or {},
+                decline_threshold=mod_thr,
+            )
             reason_parts = []
             if patch_delta is not None:
                 reason_parts.append(f"NDVI changed by {patch_delta:+.2f} (from {patch_base:.2f} to {patch_latest:.2f})")
+            if patch_signals["possible_water_stress"]:
+                reason_parts.append("Moisture/weather context points to possible water stress")
+            elif patch_signals["possible_nutrient_stress"]:
+                reason_parts.append("Lower greenness without dry weather suggests checking crop nutrition")
             if rule_ctx["reasons"]:
                 reason_parts.extend(rule_ctx["reasons"])
             rows_to_insert.append(
@@ -524,6 +589,8 @@ def build_zones_for_analysis(
                         "ndvi_baseline_mean": patch_base,
                         "radar_delta_db": radar_change_median if rule_ctx["radar_available"] else None,
                         "confidence": rule_ctx["confidence"],
+                        "baseline_mode": dynamic_ctx["mode"],
+                        "condition_signals": patch_signals,
                         "withheld_reason": "; ".join(rule_ctx["reasons"]) if rule_ctx["downgrade_high_priority"] else None,
                         "reason": "; ".join(reason_parts) or CLASS_LABELS[cls_name],
                         "next_step": NEXT_STEPS[cls_name],
@@ -613,6 +680,8 @@ def build_zones_for_analysis(
         "reconciled_total_m2": round(reconciled_total, 2),
         "water_overlay_m2": round(water_overlay_area, 2),
         "reconciliation_diff_m2": round(abs(reconciled_total - field_area_m2), 2),
+        "dynamic_baseline": dynamic_ctx,
+        "geographical_zone_analysis": geo_zone_analysis,
     }
     conn.execute(
         "UPDATE analyses SET baseline_analysis_id = %s, comparison_summary = %s WHERE id = %s",

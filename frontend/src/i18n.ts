@@ -12,9 +12,9 @@ export const SPEECH_LOCALES: Record<Lang, string> = {
   hi: 'hi-IN',
 }
 
-export type AppTab = 'home' | 'my-farm' | 'alerts' | 'ask-ai' | 'profile'
+export type AppTab = 'home' | 'my-farm' | 'disease' | 'recommendations' | 'alerts' | 'ask-ai' | 'profile'
 
-export const TAB_ORDER: AppTab[] = ['home', 'my-farm', 'alerts', 'ask-ai', 'profile']
+export const TAB_ORDER: AppTab[] = ['home', 'my-farm', 'disease', 'recommendations', 'alerts', 'ask-ai', 'profile']
 
 export const ZONE_SYMBOLS: Record<ZoneClass, string> = {
   check_first: '!',
@@ -189,6 +189,8 @@ export const UI_COPY: Record<
     tabs: {
       home: { label: 'Home', question: 'Where should I start?' },
       'my-farm': { label: 'My Farm', question: 'Where is the patch?' },
+      disease: { label: 'Disease Detection', question: 'Check a leaf photo' },
+      recommendations: { label: 'Recommendations', question: 'What to do next?' },
       alerts: { label: 'Alerts', question: 'What changed?' },
       'ask-ai': { label: 'Ask AI', question: 'What should I check?' },
       profile: { label: 'Profile', question: 'Language & preferences' },
@@ -321,6 +323,8 @@ export const UI_COPY: Record<
     tabs: {
       home: { label: 'मुख्यपृष्ठ', question: 'कुठून सुरुवात करावी?' },
       'my-farm': { label: 'माझे शेत', question: 'कोणता भाग पहावा?' },
+      disease: { label: 'रोग तपासणी', question: 'पानाचा फोटो तपासा' },
+      recommendations: { label: 'शिफारसी', question: 'पुढे काय करावे?' },
       alerts: { label: 'सूचना', question: 'काय बदलले?' },
       'ask-ai': { label: 'AI ला विचारा', question: 'काय तपासावे?' },
       profile: { label: 'प्रोफाइल', question: 'भाषा आणि पसंती' },
@@ -453,6 +457,8 @@ export const UI_COPY: Record<
     tabs: {
       home: { label: 'होम', question: 'कहाँ से शुरू करें?' },
       'my-farm': { label: 'मेरा खेत', question: 'कौन सा हिस्सा देखें?' },
+      disease: { label: 'रोग जांच', question: 'पत्ती की फोटो जांचें' },
+      recommendations: { label: 'सुझाव', question: 'आगे क्या करें?' },
       alerts: { label: 'अलर्ट', question: 'क्या बदला है?' },
       'ask-ai': { label: 'AI से पूछें', question: 'क्या जांच करें?' },
       profile: { label: 'प्रोफाइल', question: 'भाषा और सेटिंग्स' },
@@ -572,6 +578,36 @@ export const UI_COPY: Record<
       limitationBody: 'यह ऐप पहले कहाँ देखना है यह बताता है। यह किसी रोग, पोषक तत्व कमी या दवा की पुष्टि नहीं करता—खेत में जाकर जांच जरूर करें।',
     },
   },
+}
+
+export const METRIC_GLOSSARY: Record<Lang, { term: string; explanation: string }[]> = {
+  en: [
+    { term: 'NDVI', explanation: 'How green and actively growing the vegetation appears.' },
+    { term: 'NDRE', explanation: 'Additional information about plant greenness and chlorophyll.' },
+    { term: 'K-Means', explanation: 'Groups areas that have similar crop conditions.' },
+    { term: 'Isolation Forest', explanation: 'Finds unusual patterns in crop data.' },
+    { term: 'Anomaly score', explanation: 'Indicates how unusual an observation is.' },
+    { term: 'PCA', explanation: 'Simplifies complex satellite measurements for analysis.' },
+    { term: 'Vegetation decline', explanation: 'Plants appear less active or different from their previous condition.' },
+  ],
+  mr: [
+    { term: 'NDVI', explanation: 'पिके किती हिरवी आणि सक्रिय वाढत आहेत हे दाखवते.' },
+    { term: 'NDRE', explanation: 'पानांमधील हिरवेपणा आणि क्लोरोफिलबद्दल अधिक माहिती देते.' },
+    { term: 'K-Means', explanation: 'सारखी पीक स्थिती असलेले भाग एकत्र गट करते.' },
+    { term: 'Isolation Forest', explanation: 'पीक माहितीत वेगळे किंवा असामान्य नमुने शोधते.' },
+    { term: 'Anomaly score', explanation: 'नोंद किती वेगळी किंवा असामान्य आहे हे दर्शवते.' },
+    { term: 'PCA', explanation: 'विश्लेषणासाठी गुंतागुंतीचे उपग्रह मोजमाप सोपे करते.' },
+    { term: 'Vegetation decline', explanation: 'पूर्वीच्या तुलनेत पिके कमी सक्रिय किंवा बदललेली दिसतात.' },
+  ],
+  hi: [
+    { term: 'NDVI', explanation: 'फसल कितनी हरी और सक्रिय रूप से बढ़ रही है, यह दिखाता है।' },
+    { term: 'NDRE', explanation: 'पौधों की हरियाली और क्लोरोफिल के बारे में अतिरिक्त जानकारी देता है।' },
+    { term: 'K-Means', explanation: 'समान फसल स्थिति वाले क्षेत्रों को समूह में बाँटता है।' },
+    { term: 'Isolation Forest', explanation: 'फसल के आंकड़ों में असामान्य पैटर्न खोजता है।' },
+    { term: 'Anomaly score', explanation: 'दिखाता है कि कोई माप कितना असामान्य है।' },
+    { term: 'PCA', explanation: 'विश्लेषण के लिए जटिल उपग्रह माप को सरल बनाता है।' },
+    { term: 'Vegetation decline', explanation: 'पौधे अपनी पिछली स्थिति की तुलना में कम सक्रिय या बदले हुए दिखते हैं।' },
+  ],
 }
 
 export function ageInDays(isoDate: string | null | undefined): number | null {
