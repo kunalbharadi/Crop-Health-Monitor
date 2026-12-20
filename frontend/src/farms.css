@@ -876,6 +876,184 @@
 .sat-provenance-banner p { margin: 0 0 6px; }
 .sat-provenance-banner p:last-child { margin-bottom: 0; }
 .zone-map-wrap { width: 100%; }
+
+/* Disease Detection workspace & analysed result container */
+.disease-workspace {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(0, 1.35fr);
+  gap: 22px;
+  align-items: start;
+  margin-top: 18px;
+}
+.disease-workspace > * { min-width: 0; max-width: 100%; }
+.disease-side { min-width: 0; display: grid; gap: 16px; }
+.disease-result-card {
+  background: #ffffff;
+  border: 1px solid #d7e2d3;
+  border-radius: 14px;
+  padding: 20px;
+  display: grid;
+  gap: 14px;
+  box-shadow: 0 2px 10px #153e2f0a;
+}
+.disease-result-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e7ede3;
+}
+.disease-result-head h2 {
+  font-size: 19px;
+  line-height: 1.3;
+  margin: 0;
+  color: #154030;
+}
+.disease-result-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #66786a;
+  text-transform: capitalize;
+}
+.disease-hero {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.disease-hero-img-wrap {
+  background: #f5f8f2;
+  border: 1px solid #dce6d7;
+  border-radius: 10px;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.disease-hero-img-wrap img {
+  width: 100%;
+  height: 140px;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+}
+.disease-summary-fields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.disease-summary-fields p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #213e31;
+  overflow-wrap: anywhere;
+}
+.disease-section {
+  border-top: 1px solid #ecf1e8;
+  padding-top: 12px;
+  display: grid;
+  gap: 8px;
+}
+.disease-section > strong {
+  font-size: 14px;
+  color: #184231;
+}
+.disease-guidance-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: #fff9eb;
+  border: 1px solid #f0dfb9;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #5b451c;
+}
+.disease-guidance-box svg {
+  flex: none;
+  margin-top: 2px;
+  color: #9b6513;
+}
+.disease-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f5f8f2;
+  border: 1px solid #e1eadc;
+}
+.disease-metrics-grid span {
+  display: block;
+  font-size: 11px;
+  color: #66786a;
+}
+.disease-metrics-grid strong {
+  font-size: 15px;
+  color: #163e2f;
+}
+.disease-ref-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 10px;
+}
+.disease-ref-card {
+  display: block;
+  border: 1px solid #d7e1d6;
+  border-radius: 9px;
+  padding: 5px;
+  background: #fafcf8;
+  text-decoration: none;
+  color: inherit;
+}
+.disease-ref-card img {
+  width: 100%;
+  height: 82px;
+  object-fit: cover;
+  border-radius: 6px;
+  display: block;
+}
+.disease-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #294436;
+}
+.disease-result-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid #e7ede3;
+}
+.disease-footer-meta {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.disease-footer-meta small {
+  font-size: 12px;
+  color: #657769;
+  margin: 0;
+}
+@media (max-width: 960px) {
+  .disease-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .disease-hero { grid-template-columns: minmax(0, 1fr); }
+  .disease-hero-img-wrap img { height: 180px; object-fit: contain; }
+}
+
 .print-walk-sheet { display: none; }
 @media print {
   .topbar, .farm-nav, .editor-grid, .sat-section, .zone-controls, .zone-toolbar, .zone-map-wrap,

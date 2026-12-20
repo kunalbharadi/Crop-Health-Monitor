@@ -68,6 +68,7 @@ def _make_leaf_bytes(
 def database(monkeypatch, tmp_path):
     name = "monitor_p4dis_" + uuid4().hex
     with connect(autocommit=True) as admin:
+        admin.execute("SET statement_timeout = 0")
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         try:
             engine = create_engine("postgresql+psycopg://", creator=lambda: connect(name), poolclass=NullPool)
@@ -282,6 +283,28 @@ def test_disease_endpoints_persistence_separation_and_isolation(database):
         ).fetchone()[0]
     assert z_cnt == 0
 
+    # Photo-only upload (without user entering crop_type/plant_part/symptoms) succeeds and defaults cleanly
+    photo_only = owner.request(
+        "POST",
+        "/disease/detect",
+        files={"image": ("auto_leaf.jpg", jpg_bytes, "image/jpeg")},
+    )
+    assert photo_only.status_code == 201, photo_only.text
+    photo_body = photo_only.json()
+    assert photo_body["plant_part"] == "leaf"
+    assert photo_body["crop_type"]
+    assert owner.request("DELETE", f"/disease/assessments/{photo_body['id']}").status_code == 204
+
+    # Owner can delete saved disease record (and image file), non-owner gets 404
+    assert other.request("DELETE", f"/disease/assessments/{aid}").status_code == 404
+    assert owner.request("GET", f"/disease/assessments/{aid}/image").status_code == 200
+
+    del_r = owner.request("DELETE", f"/disease/assessments/{aid}")
+    assert del_r.status_code == 204
+    assert owner.request("GET", "/disease/assessments").json() == []
+    assert owner.request("GET", f"/disease/assessments/{aid}/image").status_code == 404
+    assert owner.request("DELETE", f"/disease/assessments/{aid}").status_code == 404
+
 
 def test_training_script_group_split_prevents_leakage():
     import importlib.util
@@ -350,6 +373,10 @@ def test_kindwise_crop_health_integration_and_fallbacks(monkeypatch, tmp_path):
                             {
                                 "name": "Bacterial Leaf Blight",
                                 "probability": 0.82,
+                                "similar_images": [
+                                    {"url_small": "https://crop.kindwise.com/ref/blight_1.jpg", "similarity": 0.81, "citation": "Ref A"},
+                                    {"url_small": "http://insecure.example.com/bad.jpg", "similarity": 0.50},
+                                ],
                                 "details": {
                                     "cause": "Xanthomonas citri pv. malvacearum",
                                     "description": "Angular water-soaked spots on foliage.",
@@ -397,6 +424,52 @@ def test_kindwise_crop_health_integration_and_fallbacks(monkeypatch, tmp_path):
     # Never prescribe chemical dosage strings from external API directly
     assert "2.5g/L" not in json.dumps(res)
     assert fake_secret not in json.dumps(res)
+    # Prevention tip appears cleanly without repetitive prefix; only HTTPS reference photos are kept
+    assert any("Practice crop rotation" in s or "Remove severely infected lower leaves" in s for s in res["suggested_next_steps"])
+    assert all("Field check (" not in s for s in res["suggested_next_steps"])
+    assert len(res["reference_images"]) == 1
+    assert res["reference_images"][0]["url"] == "https://crop.kindwise.com/ref/blight_1.jpg"
+
+    # Auto-detected crop mode (no user-entered crop_type) reads plant/crop directly from Kindwise
+    with httpx.Client(transport=httpx.MockTransport(ok_handler)) as mock_client:
+        auto_res = run_disease_assessment(
+            preprocessed=pre,
+            crop_type="Auto-detected",
+            plant_part="leaf",
+            raw_bytes=leaf_bytes,
+            kindwise_client=mock_client,
+        )
+    assert auto_res["detected_crop_name"] == "Gossypium hirsutum (Cotton)"
+    assert auto_res["crop_identified"] == "Gossypium hirsutum (Cotton) (89%)"
+
+    # Low-probability Kindwise crop suggestion (e.g. heavily lesioned leaf at 1.7%) still surfaces honestly
+    def low_crop_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model_version": "crop_health_1.1",
+                "result": {
+                    "is_plant": {"probability": 0.94},
+                    "crop": {
+                        "suggestions": [
+                            {"name": "cotton", "scientific_name": "Gossypium barbadense", "probability": 0.0174}
+                        ]
+                    },
+                    "disease": {"suggestions": [{"name": "anthracnose", "probability": 0.27}]},
+                },
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(low_crop_handler)) as mock_client:
+        low_crop_res = run_disease_assessment(
+            preprocessed=pre,
+            crop_type="Auto-detected",
+            plant_part="leaf",
+            raw_bytes=leaf_bytes,
+            kindwise_client=mock_client,
+        )
+    assert low_crop_res["detected_crop_name"] == "Cotton"
+    assert low_crop_res["crop_identified"] == "Possible: Cotton (Gossypium barbadense) (low match · 2%)"
 
     # Low-confidence response -> honest inconclusive
     def low_conf_handler(request: httpx.Request) -> httpx.Response:

@@ -59,7 +59,7 @@ def disease_model_status(user: User):
 async def detect_crop_disease(
     user: User,
     image: UploadFile = File(...),
-    crop_type: str = Form(..., min_length=1, max_length=80),
+    crop_type: str | None = Form(default=None, max_length=80),
     plant_part: str = Form("leaf"),
     farm_id: str | None = Form(default=None),
     analysis_id: str | None = Form(default=None),
@@ -67,13 +67,11 @@ async def detect_crop_disease(
     symptoms: str | None = Form(default=None, max_length=1000),
 ):
     """Validate and analyze a leaf photograph separately from satellite farm analysis."""
-    part = plant_part.strip().lower()
+    part = (plant_part or "leaf").strip().lower()
     if part not in ALLOWED_PLANT_PARTS:
         raise HTTPException(422, f"Unsupported plant_part '{plant_part}'. Choose from {', '.join(ALLOWED_PLANT_PARTS)}.")
 
-    crop_clean = crop_type.strip()
-    if not crop_clean:
-        raise HTTPException(422, "Select or enter the crop type.")
+    crop_clean = crop_type.strip() if crop_type and crop_type.strip() else "Auto-detected"
 
     parsed_farm_id: UUID | None = None
     if farm_id and farm_id.strip():
@@ -152,6 +150,12 @@ async def detect_crop_disease(
             "sha256": preprocessed.sha256,
         }
 
+        stored_crop = (
+            prediction.get("detected_crop_name") or prediction.get("crop_identified") or "Plant / leaf"
+            if crop_clean == "Auto-detected"
+            else crop_clean
+        )
+
         row = conn.execute(
             """
             INSERT INTO disease_assessments (
@@ -169,7 +173,7 @@ async def detect_crop_disease(
                 parsed_farm_id,
                 parsed_analysis_id,
                 zone_label.strip() if zone_label and zone_label.strip() else None,
-                crop_clean,
+                stored_crop,
                 part,
                 symptoms.strip() if symptoms and symptoms.strip() else None,
                 image.filename or f"leaf{preprocessed.ext}",
@@ -239,3 +243,23 @@ def get_disease_assessment_image(assessment_id: UUID, user: User):
     fmt = ((row.get("image_meta") or {}).get("format") or "JPEG").upper()
     media = _MEDIA_TYPES.get(f".{fmt.lower()}" if fmt != "JPEG" else ".jpg", "image/jpeg")
     return Response(content=path.read_bytes(), media_type=media)
+
+
+@router.delete("/assessments/{assessment_id}", status_code=204)
+def delete_disease_assessment(assessment_id: UUID, user: User):
+    """Delete a saved leaf disease assessment and its stored photo for the owning farmer."""
+    with connect(row_factory=dict_row) as conn:
+        row = conn.execute(
+            """
+            DELETE FROM disease_assessments
+            WHERE id = %s AND farmer_id = %s
+            RETURNING image_path
+            """,
+            (assessment_id, user["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Disease assessment not found.")
+    path = resolve_protected_file(row.get("image_path"))
+    if path is not None:
+        path.unlink(missing_ok=True)
+    return Response(status_code=204)

@@ -480,6 +480,11 @@ def _query_kindwise_crop_health(
     return data
 
 
+def _is_auto_crop_label(crop_type: str | None) -> bool:
+    val = (crop_type or "").strip().lower()
+    return val in {"", "auto", "auto-detect", "auto-detected", "unknown"}
+
+
 def _format_kindwise_assessment(
     *,
     data: dict[str, Any],
@@ -496,13 +501,35 @@ def _format_kindwise_assessment(
     crop_suggestions = (result.get("crop") or {}).get("suggestions") or []
     disease_suggestions = (result.get("disease") or {}).get("suggestions") or []
 
-    crop_identified = crop_type
+    auto_crop = _is_auto_crop_label(crop_type)
+    crop_identified = "Unidentified plant / crop" if auto_crop else crop_type
+    detected_crop_name: str | None = None
     if crop_suggestions:
         top_crop = crop_suggestions[0]
-        c_name = str(top_crop.get("name") or "").strip()
+        c_name_raw = str(top_crop.get("name") or "").strip()
+        sci_name = str(top_crop.get("scientific_name") or "").strip()
         c_prob = float(top_crop.get("probability") or 0.0)
-        if c_name and c_prob >= 0.25:
-            crop_identified = f"{crop_type} (visual match: {c_name} {round(c_prob * 100)}%)"
+        if c_name_raw:
+            c_name = c_name_raw[:1].upper() + c_name_raw[1:]
+            detected_crop_name = c_name
+            display_name = (
+                f"{c_name} ({sci_name})"
+                if sci_name and sci_name.lower() not in c_name.lower()
+                else c_name
+            )
+            pct = max(1, round(c_prob * 100)) if c_prob > 0 else 0
+            if c_prob >= 0.20:
+                crop_identified = (
+                    f"{display_name} ({pct}%)"
+                    if auto_crop
+                    else f"{crop_type} (visual match: {display_name} {pct}%)"
+                )
+            else:
+                crop_identified = (
+                    f"Possible: {display_name} (low match · {pct}%)"
+                    if auto_crop
+                    else f"{crop_type} (weak visual match: {display_name} {pct}%)"
+                )
 
     traceability = {
         "farm_name": farm_name,
@@ -519,7 +546,8 @@ def _format_kindwise_assessment(
     if is_plant_prob is not None and float(is_plant_prob) < 0.5:
         return {
             "status": "inconclusive",
-            "crop_identified": crop_identified,
+            "crop_identified": "Not clearly a plant / leaf" if auto_crop else crop_identified,
+            "detected_crop_name": detected_crop_name,
             "plant_part": plant_part,
             "possible_disease": "Inconclusive — image does not clearly show plant tissue",
             "prediction_probabilities": [],
@@ -585,7 +613,7 @@ def _format_kindwise_assessment(
     )
     details = top_raw.get("details") if isinstance(top_raw.get("details"), dict) else {}
     if details.get("cause"):
-        causes.insert(0, f"Possible causal factor (unconfirmed reference): {str(details['cause']).strip()}")
+        causes.insert(0, f"Possible causal agent (unconfirmed): {str(details['cause']).strip()}")
     if details.get("description"):
         causes.append(str(details["description"]).strip())
     if details.get("symptoms"):
@@ -593,9 +621,9 @@ def _format_kindwise_assessment(
         if isinstance(sym_val, dict):
             joined = "; ".join(f"{k}: {v}" for k, v in sym_val.items() if v)
             if joined:
-                causes.append(f"Typical symptoms (reference): {joined}")
+                causes.append(f"Typical symptoms: {joined}")
         elif isinstance(sym_val, str) and sym_val.strip():
-            causes.append(f"Typical symptoms (reference): {sym_val.strip()}")
+            causes.append(f"Typical symptoms: {sym_val.strip()}")
 
     treatment = details.get("treatment") if isinstance(details.get("treatment"), dict) else {}
     for key in ("prevention", "biological"):
@@ -603,7 +631,7 @@ def _format_kindwise_assessment(
         if isinstance(entries, list):
             for entry in entries[:2]:
                 if isinstance(entry, str) and entry.strip():
-                    next_steps.append(f"Field check ({key} context, verify locally): {entry.strip()}")
+                    next_steps.append(entry.strip())
     if treatment.get("chemical"):
         next_steps.append(
             "Chemical options are withheld from automated advice — consult a local KVK or agronomist for locally approved products and safe dosages."
@@ -615,9 +643,30 @@ def _format_kindwise_assessment(
         ]
     )
 
+    ref_images: list[dict[str, Any]] = []
+    raw_sim = top_raw.get("similar_images")
+    if isinstance(raw_sim, list):
+        for sim in raw_sim:
+            if not isinstance(sim, dict):
+                continue
+            img_url = str(sim.get("url_small") or sim.get("url") or "").strip()
+            if not img_url.startswith("https://"):
+                continue
+            sim_val = sim.get("similarity")
+            ref_images.append(
+                {
+                    "url": img_url,
+                    "similarity": round(float(sim_val), 3) if isinstance(sim_val, (int, float)) else None,
+                    "citation": str(sim.get("citation")).strip() if sim.get("citation") else None,
+                }
+            )
+            if len(ref_images) >= 3:
+                break
+
     return {
         "status": "inconclusive" if is_unknown else "predicted",
         "crop_identified": crop_identified,
+        "detected_crop_name": detected_crop_name,
         "plant_part": plant_part,
         "possible_disease": (
             f"Uncertain / unknown pattern (top candidate: {top['label']})"
@@ -628,13 +677,14 @@ def _format_kindwise_assessment(
         "confidence": round(top_prob, 4),
         "confidence_label": "low_uncertain" if is_unknown else ("moderate" if top_prob < 0.85 else "high_model_score"),
         "uncertainty_info": (
-            f"Cloud model confidence ({round(top_prob * 100)}%) is below the {round(MIN_PREDICTION_CONFIDENCE * 100)}% reliability cutoff or matched an unknown pattern; treat as inconclusive."
+            f"Visual match confidence ({round(top_prob * 100)}%) is below the {round(MIN_PREDICTION_CONFIDENCE * 100)}% reliability cutoff or matched an unknown pattern; treat as inconclusive."
             if is_unknown
-            else "Crop.health probabilities reflect visual similarity to reference images and are NOT guaranteed diagnostic accuracy in open field conditions."
+            else "Visual match scores reflect similarity to reference photos and are NOT guaranteed diagnostic accuracy in open field conditions."
         ),
         "visual_indicators": ind,
         "possible_causes": causes,
         "suggested_next_steps": next_steps,
+        "reference_images": ref_images,
         "expert_verification_required": True,
         "expert_verification_note": "Treat this output as decision support only; verify with a local agronomist or KVK before treatment.",
         "traceability": traceability,
@@ -668,10 +718,11 @@ def run_disease_assessment(
         base_causes.insert(0, f"Reported symptom context: \"{symptoms.strip()}\"")
 
     # 1) Poor image quality -> always inconclusive, do not guess or send to cloud API
+    display_crop = "Plant / leaf photo" if _is_auto_crop_label(crop_type) else crop_type
     if not q["quality_ok"]:
         return {
             "status": "inconclusive",
-            "crop_identified": crop_type,
+            "crop_identified": display_crop,
             "plant_part": plant_part,
             "possible_disease": "Inconclusive — image quality too low to classify",
             "prediction_probabilities": [],
@@ -775,7 +826,7 @@ def run_disease_assessment(
         except KindwiseServiceError as exc:
             return {
                 "status": "model_unavailable",
-                "crop_identified": crop_type,
+                "crop_identified": display_crop,
                 "plant_part": plant_part,
                 "possible_disease": "Unclassified — cloud disease service temporarily unavailable",
                 "prediction_probabilities": [],
@@ -809,7 +860,7 @@ def run_disease_assessment(
     # 4) No validated disease model or API key available -> honest model_unavailable response (never fabricate)
     return {
         "status": "model_unavailable",
-        "crop_identified": crop_type,
+        "crop_identified": display_crop,
         "plant_part": plant_part,
         "possible_disease": "Unclassified — validated disease classification model unavailable",
         "prediction_probabilities": [],

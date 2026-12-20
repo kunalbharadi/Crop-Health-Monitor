@@ -549,6 +549,7 @@ export type DiseaseAssessment = {
     visual_indicators?: Record<string, number>
     possible_causes?: string[]
     suggested_next_steps?: string[]
+    reference_images?: { url: string; similarity?: number | null; citation?: string | null }[]
     expert_verification_required?: boolean
     expert_verification_note?: string
     traceability?: { farm_name?: string | null; zone_label?: string | null; separate_from_satellite?: boolean }
