@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, ExternalLink, RotateCcw, Type } from 'lucide-react'
+import { ArrowUpRight, ExternalLink, LogOut, RotateCcw, Type } from 'lucide-react'
 import ProfileView from '../../ProfileView'
 import { SITE_COPY, type Lang } from '../../data/demoFarms'
 import { useAtlas } from '../AtlasContext'
@@ -138,24 +138,48 @@ export default function ProfilePage() {
       <section className="atlas-band">
         <div className="atlas-container">
           {isLive && user ? (
-            <div className="atlas-legacy">
-              <ProfileView
-                user={user}
-                lang={lang}
-                farmsCount={liveTotal}
-                savingPrefs={savingPrefs}
-                prefsMessage={prefsMessage}
-                busy={busy}
-                onUpdatePreferences={updatePreferences}
-                onLogout={async () => {
-                  setBusy(true)
-                  try {
-                    await logout()
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-              />
+            <div style={{ display: 'grid', gap: 20 }}>
+              <div className="mode-strip is-live" role="status">
+                <span>
+                  <span className="mode-dot" aria-hidden="true" />
+                  Signed in as <strong>{user.display_name}</strong> (@{user.username})
+                </span>
+                <button
+                  type="button"
+                  className="btn-outline"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true)
+                    try {
+                      await logout()
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  <LogOut size={15} aria-hidden="true" />{' '}
+                  {lang === 'mr' ? 'लॉग आउट' : lang === 'hi' ? 'साइन आउट' : 'Sign out'}
+                </button>
+              </div>
+              <div className="atlas-legacy">
+                <ProfileView
+                  user={user}
+                  lang={lang}
+                  farmsCount={liveTotal}
+                  savingPrefs={savingPrefs}
+                  prefsMessage={prefsMessage}
+                  busy={busy}
+                  onUpdatePreferences={updatePreferences}
+                  onLogout={async () => {
+                    setBusy(true)
+                    try {
+                      await logout()
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                />
+              </div>
             </div>
           ) : (
             <div className="auth-split">
@@ -237,6 +261,9 @@ export default function ProfilePage() {
                   <button type="submit" className="btn-primary" disabled={busy}>
                     {busy ? 'Please wait…' : mode === 'login' ? t.submitSignIn : t.submitRegister}
                   </button>
+                  <Link className="inline-text-link" to="/login" style={{ fontSize: 13 }}>
+                    {lang === 'mr' ? 'स्वतंत्र लॉगिन पृष्ठ उघडा' : lang === 'hi' ? 'अलग लॉगिन पेज खोलें' : 'Open dedicated login page'}
+                  </Link>
                 </form>
               </div>
 
@@ -286,8 +313,9 @@ export default function ProfilePage() {
                       className="btn-outline"
                       onClick={() => setConfirmReset(true)}
                     >
-                      <RotateCcw size={15} aria-hidden="true" /> Reset preview data
-                      {customFarmIds.length > 0 ? ` (${customFarmIds.length} custom)` : ''}
+                      <RotateCcw size={15} aria-hidden="true" />{' '}
+                      {lang === 'mr' ? 'नमुना माहिती रीसेट करा' : lang === 'hi' ? 'नमूना डेटा रीसेट करें' : 'Reset preview data'}
+                      {customFarmIds.length > 0 ? ` (${customFarmIds.length})` : ''}
                     </button>
                   ) : (
                     <button
@@ -300,20 +328,34 @@ export default function ProfilePage() {
                         window.setTimeout(() => setResetDone(false), 3000)
                       }}
                     >
-                      Confirm reset
+                      {lang === 'mr' ? 'रीसेटची खात्री करा' : lang === 'hi' ? 'रीसेट की पुष्टि करें' : 'Confirm reset'}
                     </button>
                   )}
                 </div>
                 {resetDone && (
                   <p role="status" style={{ fontSize: 13, color: 'var(--moss)', fontWeight: 600, margin: 0 }}>
-                    Preview sample data reset to defaults.
+                    {lang === 'mr'
+                      ? 'नमुना माहिती पूर्ववत केली.'
+                      : lang === 'hi'
+                        ? 'नमूना डेटा रीसेट हो गया।'
+                        : 'Preview sample data reset to defaults.'}
                   </p>
                 )}
 
                 <div style={{ borderTop: '1px solid var(--line)', paddingTop: 14, display: 'grid', gap: 8 }}>
-                  <strong style={{ fontSize: 13 }}>7/12, 8A, Ferfar & AgriStack note</strong>
+                  <strong style={{ fontSize: 13 }}>
+                    {lang === 'mr'
+                      ? '७/१२, ८अ, फेरफार आणि AgriStack सूचना'
+                      : lang === 'hi'
+                        ? '7/12, 8A, फेरफार और AgriStack नोट'
+                        : '7/12, 8A, Ferfar & AgriStack note'}
+                  </strong>
                   <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-muted)', lineHeight: 1.5 }}>
-                    Mahabhulekh & Maha Bhunaksha do not offer an open public API (CAPTCHA-protected). To verify a plot without scraping, import a GeoJSON/KML file on Draw Field or enter your Gat No. and 7/12 area inside any field dossier.
+                    {lang === 'mr'
+                      ? 'महाभूलेख व महाभू-नकाशावर CAPTCHA असल्यामुळे खुला API नाही. GeoJSON/KML फाइल आयात करा किंवा कोणत्याही शेतात गट क्रमांक व ७/१२ क्षेत्र नोंदवा.'
+                      : lang === 'hi'
+                        ? 'महाभूलेख और महाभू-नक्शा पर CAPTCHA होने से खुला API नहीं है। GeoJSON/KML फ़ाइल आयात करें या किसी भी खेत में गट नंबर व 7/12 क्षेत्र दर्ज करें।'
+                        : 'Mahabhulekh & Maha Bhunaksha do not offer an open public API (CAPTCHA-protected). To verify a plot without scraping, import a GeoJSON/KML file on Draw Field or enter your Gat No. and 7/12 area inside any field dossier.'}
                   </p>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                     {OFFICIAL_PORTALS.map(portal => (
