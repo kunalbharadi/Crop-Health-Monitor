@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Mic, Send, Square, Volume2 } from 'lucide-react'
 import AiEvaluation from '../../AiEvaluation'
 import { api, type Analysis } from '../../api'
@@ -40,7 +40,7 @@ const COPY: Record<
 > = {
   en: {
     title: 'Grounded Field Q&A',
-    lead: 'Ask plain questions by text or voice in English, Marathi, or Hindi. When signed in, compare grounded AI candidates and inspect the ML anomaly & XGBoost readiness gate.',
+    lead: 'Ask a simple question about your field by text or voice in English, Marathi, or Hindi.',
     selectField: 'Active field',
     activeLang: 'Reply language',
     quickPrompts: 'Suggested questions',
@@ -99,6 +99,7 @@ function readStoredTurns(): QaTurn[] {
 
 export default function AskPage() {
   const { lang, isLive, user, liveFarms, farms } = useAtlas()
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const t = COPY[lang]
   const site = SITE_COPY[lang]
@@ -232,6 +233,7 @@ export default function AskPage() {
                     activeAnalysis={liveAnalysis}
                     lang={lang}
                     readAloudEnabled={user?.read_aloud ?? true}
+                    onGoToMyFarm={() => navigate(`/compare?farm=${activeLiveFarm.id}`)}
                   />
                 </div>
               </div>
